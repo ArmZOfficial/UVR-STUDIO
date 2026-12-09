@@ -71,12 +71,37 @@ struct Gpu {
 }
 
 fn detect_gpu() -> Gpu {
-    let out = sys::capture("nvidia-smi", &["--query-gpu=name,compute_cap", "--format=csv,noheader"]);
-    if let Some(first) = out.as_deref().and_then(|s| s.lines().next()) {
-        let mut parts = first.split(',');
-        let name = parts.next().map(|s| s.trim().to_string());
-        let cc: f32 = parts.next().and_then(|s| s.trim().parse().ok()).unwrap_or(0.0);
-        return Gpu { name, cuda: cc >= 7.5 };
+    let Some(nsmi) = sys::find_nvidia_smi() else {
+        return Gpu { name: None, cuda: false };
+    };
+    let exe = nsmi.to_string_lossy().to_string();
+    let out = sys::capture(
+        &exe,
+        &["--query-gpu=name,compute_cap,driver_version", "--format=csv,noheader"],
+    );
+    if let Some(text) = out {
+        let mut best_name: Option<String> = None;
+        let mut best_cuda = false;
+        for line in text.lines() {
+            let mut parts = line.split(',');
+            let Some(raw_name) = parts.next().map(str::trim).filter(|s| !s.is_empty()) else {
+                continue;
+            };
+            let Some(cc) = parts.next().and_then(|s| s.trim().parse::<f32>().ok()) else {
+                continue;
+            };
+            let drv_major: u32 = parts
+                .next()
+                .and_then(|s| s.trim().split('.').next())
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
+            let ok_cuda = cc >= 7.5 && (drv_major == 0 || drv_major >= 528);
+            if best_name.is_none() || (ok_cuda && !best_cuda) {
+                best_name = Some(raw_name.to_string());
+                best_cuda = ok_cuda;
+            }
+        }
+        return Gpu { name: best_name, cuda: best_cuda };
     }
     Gpu { name: None, cuda: false }
 }
@@ -267,8 +292,28 @@ fn run_install(t: &T, o: &Opts, gpu: &Gpu) -> io::Result<bool> {
     }
     ui::ok(&t.files_ok.replace("{n}", &n.to_string()).replace("{dir}", &dir.display().to_string()));
 
-    // 2. AI engine
+    // 2. AI engine (and Windows runtimes if missing)
     ui::step(2, STEPS, t.s_engine);
+    if !sys::has_vcredist_x64() {
+        let live = ui::Live::start(t.vcredist_busy);
+        let ok = sys::install_vcredist_x64();
+        live.stop();
+        if ok {
+            ui::ok(t.vcredist_ok);
+        } else {
+            ui::warn(t.vcredist_warn);
+        }
+    }
+    if !sys::has_webview2() {
+        let live = ui::Live::start(t.webview2_busy);
+        let ok = sys::install_webview2();
+        live.stop();
+        if ok {
+            ui::ok(t.webview2_ok);
+        } else {
+            ui::warn(t.webview2_warn);
+        }
+    }
     let engine_ready = if o.engine {
         ui::info(t.engine_note);
         run_engine(t, dir, gpu)
@@ -362,6 +407,7 @@ fn run_engine(t: &T, dir: &Path, gpu: &Gpu) -> bool {
     let child = Command::new("cmd")
         .raw_arg(format!("/d /s /c \"\"{}\" /silent\"", bat.display()))
         .current_dir(dir)
+        .env("PYTHONUTF8", "1")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

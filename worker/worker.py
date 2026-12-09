@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import faulthandler
 import gc
+import importlib.metadata
+import inspect
 import json
 import logging
 import os
 import re
 import shutil
 import sys
+import tempfile
 import threading
 import time
 import traceback
@@ -30,8 +33,17 @@ if hasattr(sys.stderr, "reconfigure"):
     sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
 
 _STDOUT_LOCK = threading.Lock()
-_REAL_STDOUT = sys.stdout
 _REAL_STDERR = sys.stderr
+
+# Duplicate OS fd 1 for JSON-lines IPC and redirect fd 1 -> fd 2 so native C/C++ DLLs
+# (PyTorch, cuDNN, ONNX Runtime, DirectML) writing to C stdout can never corrupt IPC JSON.
+try:
+    _REAL_STDOUT_FD = os.dup(1)
+    os.dup2(2, 1)
+    _REAL_STDOUT = os.fdopen(_REAL_STDOUT_FD, "w", encoding="utf-8", errors="backslashreplace", buffering=1)
+except OSError:
+    _REAL_STDOUT = sys.stdout
+
 _ACTIVE_REQ_ID: int | None = None
 _ACTIVE_STAGE: str = "separating"
 
@@ -101,13 +113,33 @@ def setup_portable_ffmpeg() -> str | None:
 
         src = Path(imageio_ffmpeg.get_ffmpeg_exe())
         bin_dir = Path(__file__).resolve().parent / "bin"
-        bin_dir.mkdir(parents=True, exist_ok=True)
         dst = bin_dir / "ffmpeg.exe"
-        if not dst.exists() or dst.stat().st_size != src.stat().st_size:
-            shutil.copy2(src, dst)
-        os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
-        os.environ["FFMPEG_BINARY"] = str(dst)
-        return str(dst)
+        try:
+            bin_dir.mkdir(parents=True, exist_ok=True)
+            if not dst.exists() or dst.stat().st_size != src.stat().st_size:
+                # Copy atomically so concurrent startups or antivirus scans never leave a partial binary
+                fd, tmp_name = tempfile.mkstemp(prefix=".ffmpeg.", suffix=".exe", dir=str(bin_dir))
+                os.close(fd)
+                tmp = Path(tmp_name)
+                try:
+                    shutil.copy2(src, tmp)
+                    os.replace(tmp, dst)
+                except Exception:
+                    tmp.unlink(missing_ok=True)
+                    raise
+            os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
+            os.environ["FFMPEG_BINARY"] = str(dst)
+            return str(dst)
+        except OSError:
+            # Read-only install directory (e.g. Program Files): fall back to a writable temp dir
+            fallback_dir = Path(tempfile.gettempdir()) / "utwo-uvr-bin"
+            fallback_dir.mkdir(parents=True, exist_ok=True)
+            fallback_dst = fallback_dir / "ffmpeg.exe"
+            if not fallback_dst.exists() or fallback_dst.stat().st_size != src.stat().st_size:
+                shutil.copy2(src, fallback_dst)
+            os.environ["PATH"] = str(fallback_dir) + os.pathsep + os.environ.get("PATH", "")
+            os.environ["FFMPEG_BINARY"] = str(fallback_dst)
+            return str(fallback_dst)
     except Exception as exc:
         sys.stderr.write(f"[worker] ffmpeg setup warning: {exc}\n")
         return None
@@ -144,6 +176,77 @@ CUSTOM_MODELS: dict[str, dict[str, Any]] = {
 }
 
 
+def _patch_audio_separator() -> None:
+    """Runtime compatibility patches for upstream audio-separator edge cases on Windows."""
+    import soundfile as sf
+    from audio_separator.separator.common_separator import CommonSeparator
+
+    if getattr(CommonSeparator, "_utwo_patched", False):
+        return
+
+    # 1. Upstream audio-separator 0.49.x copies sf.info(input).subtype (e.g. 'MPEG_LAYER_III'
+    #    for MP3, 'VORBIS'/'OPUS' for OGG, 'FLOAT'/'PCM_32' for 32-bit WAV) straight into
+    #    sf.write(..., subtype=output_subtype), crashing whenever saving WAV or FLAC from
+    #    lossy or incompatible-bit-depth sources. Normalize to a valid subtype for the target.
+    orig_write_sf = CommonSeparator.write_audio_soundfile
+
+    def safe_write_audio_soundfile(self, stem_path: str, stem_source):  # type: ignore[no-untyped-def]
+        fmt = Path(stem_path).suffix.lstrip(".").upper() or (self.output_format or "WAV").upper()
+        try:
+            valid = sf.available_subtypes(fmt)
+        except Exception:
+            valid = {}
+        if valid:
+            # Avoid 64-bit DOUBLE WAV which browsers/WebView2 cannot decode in Web Audio API
+            acceptable = (
+                {k: v for k, v in valid.items() if k in ("PCM_16", "PCM_24", "PCM_32", "FLOAT")}
+                if fmt == "WAV"
+                else valid
+            )
+            if self.input_subtype not in acceptable:
+                if (self.input_bit_depth or 16) >= 24 and "PCM_24" in acceptable:
+                    self.input_subtype = "PCM_24"
+                elif "PCM_16" in acceptable:
+                    self.input_subtype = "PCM_16"
+                else:
+                    self.input_subtype = next(iter(acceptable), None)
+        return orig_write_sf(self, stem_path, stem_source)
+
+    CommonSeparator.write_audio_soundfile = safe_write_audio_soundfile
+
+    # 2. Prevent Windows MAX_PATH (260-char) crashes when long song titles + model names +
+    #    atomic_output_path's temp suffix exceed 260 characters.
+    orig_get_path = CommonSeparator.get_stem_output_path
+
+    def safe_get_stem_output_path(self, stem_name, custom_output_names):  # type: ignore[no-untyped-def]
+        rel = orig_get_path(self, stem_name, custom_output_names)
+        out_dir_str = str(self.output_dir or "")
+        # atomic_output_path prepends "." and appends ".<8chars><ext>" (~18 chars)
+        max_name = max(32, 232 - len(out_dir_str) - 18)
+        if len(rel) > max_name:
+            ext = Path(rel).suffix or f".{(self.output_format or 'wav').lower()}"
+            stem_tag = f"_({self.sanitize_filename(stem_name)})"
+            budget = max(8, max_name - len(stem_tag) - len(ext))
+            base = self.sanitize_filename(self.audio_file_base or "track")[:budget].rstrip("_. ")
+            if not base:
+                base = "track"
+            rel = f"{base}{stem_tag}{ext}"
+        return rel
+
+    CommonSeparator.get_stem_output_path = safe_get_stem_output_path
+    CommonSeparator._utwo_patched = True
+
+
+def _build_separator(**kwargs: Any) -> Any:
+    """Instantiate Separator while safely omitting kwargs unsupported by older releases."""
+    from audio_separator.separator import Separator
+
+    _patch_audio_separator()
+    params = inspect.signature(Separator.__init__).parameters
+    filtered = {k: v for k, v in kwargs.items() if k in params}
+    return Separator(**filtered)
+
+
 def _register_custom_models() -> None:
     from audio_separator.separator import Separator
 
@@ -169,12 +272,43 @@ def _register_custom_models() -> None:
 
 
 def _download(url: str, dst: Path) -> None:
-    import urllib.request
+    import requests
 
-    part = dst.with_name(dst.name + ".part")
-    with urllib.request.urlopen(url) as resp, open(part, "wb") as out:
-        shutil.copyfileobj(resp, out, length=1024 * 1024)
-    part.replace(dst)
+    part = dst.with_name(f"{dst.name}.{os.getpid()}.part")
+    try:
+        with requests.get(
+            url,
+            stream=True,
+            timeout=(30, 300),
+            headers={"User-Agent": "UTWO-UVR-Studio/1.0"},
+        ) as resp:
+            resp.raise_for_status()
+            total = int(resp.headers.get("content-length") or 0)
+            done = 0
+            last_emit = 0.0
+            with open(part, "wb") as out:
+                for chunk in resp.iter_content(chunk_size=1024 * 1024):
+                    if not chunk:
+                        continue
+                    out.write(chunk)
+                    done += len(chunk)
+                    req_id = _ACTIVE_REQ_ID
+                    now = time.monotonic()
+                    if req_id is not None and total > 0 and (now - last_emit) >= 0.25:
+                        last_emit = now
+                        pct = min(99.0, (done / total) * 100.0)
+                        emit(
+                            {
+                                "type": "progress",
+                                "id": req_id,
+                                "stage": "downloading",
+                                "percent": round(pct, 1),
+                                "message": f"Downloading {dst.name}: {done // (1024 * 1024)}/{total // (1024 * 1024)} MB",
+                            }
+                        )
+        os.replace(part, dst)
+    finally:
+        part.unlink(missing_ok=True)
 
 
 def ensure_custom_model_files(models_dir: Path, model_names: list[str]) -> None:
@@ -195,10 +329,11 @@ def ensure_custom_model_files(models_dir: Path, model_names: list[str]) -> None:
 
 
 def _download_text(url: str) -> str:
-    import urllib.request
+    import requests
 
-    with urllib.request.urlopen(url) as resp:
-        return resp.read().decode("utf-8").replace("\r\n", "\n")
+    resp = requests.get(url, timeout=(30, 120), headers={"User-Agent": "UTWO-UVR-Studio/1.0"})
+    resp.raise_for_status()
+    return resp.text.replace("\r\n", "\n")
 
 # Curated SOTA Presets (verified against audio-separator model registry at runtime)
 CURATED_PRESETS = [
@@ -354,8 +489,14 @@ class ProgressLogHandler(logging.Handler):
         )
 
 
-def cuda_precision(model_names: list[str]) -> str:
-    if SAFE_GPU:
+def _is_fp16_unsafe_gpu(gpu_name: str) -> bool:
+    """GTX 16xx (TU116/TU117, sm_75 without Tensor Cores) frequently produces NaN in FP16."""
+    lower = gpu_name.lower()
+    return any(tok in lower for tok in ("gtx 16", "1650", "1660"))
+
+
+def cuda_precision(model_names: list[str], gpu_name: str = "") -> str:
+    if SAFE_GPU or _is_fp16_unsafe_gpu(gpu_name):
         return "fp32"
     return "native_fp16" if all("roformer" in m.lower() for m in model_names) else "autocast"
 
@@ -421,10 +562,11 @@ class SeparationEngine:
                 torch.backends.cuda.matmul.allow_tf32 = False
                 torch.backends.cudnn.allow_tf32 = False
             else:
-                # Zero-loss Tensor Core acceleration for RTX 30/40/50
-                torch.backends.cuda.matmul.allow_tf32 = True
-                torch.backends.cudnn.allow_tf32 = True
-                torch.set_float32_matmul_precision("high")
+                # Zero-loss Tensor Core TF32 acceleration for Ampere/Ada/Blackwell (sm_80+)
+                if major >= 8:
+                    torch.backends.cuda.matmul.allow_tf32 = True
+                    torch.backends.cudnn.allow_tf32 = True
+                    torch.set_float32_matmul_precision("high")
                 # Forced cuDNN autotune / cuDNN attention are the riskiest native paths on
                 # Blackwell (RTX 50, sm_100/sm_120), so keep PyTorch's own defaults there.
                 if major < 10:
@@ -436,7 +578,11 @@ class SeparationEngine:
     def get_info(self) -> dict[str, Any]:
         self._tune_gpu_runtime()
         import torch
-        import audio_separator
+
+        try:
+            as_version = importlib.metadata.version("audio-separator")
+        except Exception:
+            as_version = "unknown"
 
         backend, gpu_name, vram_mb = self._detect_hardware()
         cuda_ok = backend == "cuda"
@@ -446,7 +592,12 @@ class SeparationEngine:
             mf = p["model_filename"]
             parts = mf[len("ensemble:"):].split("+") if mf.startswith("ensemble:") else [mf]
             paths = [self.models_dir / name for name in parts]
-            all_exist = all(mp.exists() for mp in paths)
+            custom_cfgs = [
+                self.models_dir / CUSTOM_MODELS[name]["config"]
+                for name in parts
+                if name in CUSTOM_MODELS
+            ]
+            all_exist = all(mp.exists() for mp in paths) and all(cp.exists() for cp in custom_cfgs)
             total_mb = round(sum(mp.stat().st_size for mp in paths) / (1024 * 1024), 1) if all_exist else None
             presets.append(
                 {
@@ -464,7 +615,7 @@ class SeparationEngine:
             "vram_mb": vram_mb,
             "cpu_threads": os.cpu_count() or 4,
             "torch_version": torch.__version__,
-            "audio_separator_version": getattr(audio_separator, "__version__", "unknown"),
+            "audio_separator_version": as_version,
             "ffmpeg_path": FFMPEG_PATH,
             "models_dir": str(self.models_dir),
             "loaded_model": (
@@ -477,10 +628,8 @@ class SeparationEngine:
 
     def warmup(self, model_filename: str, output_dir: str) -> dict[str, Any]:
         """Silently pre-loads an already-cached model into GPU VRAM for 0.0s first-click latency."""
-        from audio_separator.separator import Separator
-
         self._tune_gpu_runtime()
-        backend, _, _ = self._detect_hardware()
+        backend, gpu_name, _ = self._detect_hardware()
         if backend != "cuda":
             return {"warmed": False, "reason": "non-cuda"}
         if model_filename.startswith("ensemble:"):
@@ -490,9 +639,9 @@ class SeparationEngine:
         if self.loaded_model == model_filename and self.separator is not None:
             return {"warmed": True, "already_loaded": True}
 
-        precision_mode = cuda_precision([model_filename])
+        precision_mode = cuda_precision([model_filename], gpu_name)
         Path(output_dir).mkdir(parents=True, exist_ok=True)
-        self.separator = Separator(
+        self.separator = _build_separator(
             log_level=logging.WARNING,
             model_file_dir=str(self.models_dir),
             output_dir=output_dir,
@@ -562,7 +711,7 @@ class SeparationEngine:
 
         try:
             self._tune_gpu_runtime()
-            backend, _, _ = self._detect_hardware()
+            backend, gpu_name, _ = self._detect_hardware()
             is_ensemble = model_filename.startswith("ensemble:")
             model_spec: str | list[str] = (
                 model_filename[len("ensemble:"):].split("+")
@@ -571,88 +720,112 @@ class SeparationEngine:
             )
             model_names = model_spec if isinstance(model_spec, list) else [model_spec]
             if backend == "cuda":
-                precision_mode = cuda_precision(model_names)
+                precision_mode = cuda_precision(model_names, gpu_name)
             else:
                 # DirectML & CPU stay in safe FP32 to prevent NaN/driver issues
                 precision_mode = "fp32"
             use_sf = output_format.upper() in ("WAV", "FLAC")
             use_dml = backend == "directml"
 
-            need_reinit = (
-                self.separator is None
-                or self.loaded_format != output_format
-                or self.loaded_precision_mode != precision_mode
-                or (is_ensemble != (isinstance(self.loaded_model, list)))
-            )
-            need_reload_model = need_reinit or (self.loaded_model != model_spec)
-
-            if need_reinit:
-                if self.separator is not None:
-                    self.unload()
-                self.separator = Separator(
-                    log_level=logging.INFO,
-                    model_file_dir=str(self.models_dir),
-                    output_dir=str(out_dir),
-                    output_format=output_format,
-                    output_single_stem=single_stem,
-                    normalization_threshold=0.99,
-                    sample_rate=sample_rate,
-                    use_autocast=(precision_mode == "autocast"),
-                    use_native_fp16=(precision_mode == "native_fp16"),
-                    use_directml=use_dml,
-                    use_soundfile=use_sf,
-                    ensemble_algorithm="avg_wave" if is_ensemble else None,
+            def _run_with_precision(mode: str) -> list[str]:
+                global _ACTIVE_STAGE
+                need_reinit = (
+                    self.separator is None
+                    or self.loaded_format != output_format
+                    or self.loaded_precision_mode != mode
+                    or (is_ensemble != (isinstance(self.loaded_model, list)))
                 )
-                self.loaded_format = output_format
-                self.loaded_output_dir = str(out_dir)
-                self.loaded_precision_mode = precision_mode
-                self.loaded_model = None
-            else:
-                # Keep model hot in RTX VRAM across different songs/folders!
-                self.separator.output_dir = str(out_dir)
-                self.separator.output_single_stem = single_stem
-                if getattr(self.separator, "model_instance", None) is not None:
-                    self.separator.model_instance.output_dir = str(out_dir)
-                    self.separator.model_instance.output_single_stem = single_stem
-                self.loaded_output_dir = str(out_dir)
+                need_reload_model = need_reinit or (self.loaded_model != model_spec)
 
-            if need_reload_model:
-                all_cached = all((self.models_dir / m).exists() for m in model_names)
-                label = " + ".join(model_names) if is_ensemble else model_filename
+                if need_reinit:
+                    if self.separator is not None:
+                        self.unload()
+                    self.separator = _build_separator(
+                        log_level=logging.INFO,
+                        model_file_dir=str(self.models_dir),
+                        output_dir=str(out_dir),
+                        output_format=output_format,
+                        output_single_stem=single_stem,
+                        normalization_threshold=0.99,
+                        sample_rate=sample_rate,
+                        use_autocast=(mode == "autocast"),
+                        use_native_fp16=(mode == "native_fp16"),
+                        use_directml=use_dml,
+                        use_soundfile=use_sf,
+                        ensemble_algorithm="avg_wave" if is_ensemble else None,
+                    )
+                    self.loaded_format = output_format
+                    self.loaded_output_dir = str(out_dir)
+                    self.loaded_precision_mode = mode
+                    self.loaded_model = None
+                else:
+                    # Keep model hot in VRAM across different songs/folders, restore INFO logs
+                    self.separator.logger.setLevel(logging.INFO)
+                    self.separator.output_dir = str(out_dir)
+                    self.separator.output_single_stem = single_stem
+                    if getattr(self.separator, "model_instance", None) is not None:
+                        self.separator.model_instance.output_dir = str(out_dir)
+                        self.separator.model_instance.output_single_stem = single_stem
+                    self.loaded_output_dir = str(out_dir)
+
+                if need_reload_model:
+                    all_cached = all((self.models_dir / m).exists() for m in model_names)
+                    label = " + ".join(model_names) if is_ensemble else model_filename
+                    emit(
+                        {
+                            "type": "progress",
+                            "id": req_id,
+                            "stage": "loading" if all_cached else "downloading",
+                            "percent": 15.0 if all_cached else 8.0,
+                            "message": (
+                                f"Loading {label}..."
+                                if all_cached
+                                else f"Downloading model(s) {label} (first time only)..."
+                            ),
+                        }
+                    )
+                    _register_custom_models()
+                    ensure_custom_model_files(self.models_dir, model_names)
+                    self.separator.load_model(model_filename=model_spec)
+                    self.loaded_model = model_spec
+
+                _ACTIVE_STAGE = "separating"
                 emit(
                     {
                         "type": "progress",
                         "id": req_id,
-                        "stage": "loading" if all_cached else "downloading",
-                        "percent": 15.0 if all_cached else 8.0,
+                        "stage": "separating",
+                        "percent": 30.0,
                         "message": (
-                            f"Loading {label} into RTX VRAM..."
-                            if all_cached
-                            else f"Downloading SOTA model(s) {label} (first time only)..."
+                            f"Running 2-model Ensemble on {src.name}..."
+                            if is_ensemble
+                            else f"Separating {src.name} with {model_filename}..."
                         ),
                     }
                 )
-                _register_custom_models()
-                ensure_custom_model_files(self.models_dir, model_names)
-                self.separator.load_model(model_filename=model_spec)
-                self.loaded_model = model_spec
+                return self.separator.separate(str(src))
 
-            _ACTIVE_STAGE = "separating"
-            emit(
-                {
-                    "type": "progress",
-                    "id": req_id,
-                    "stage": "separating",
-                    "percent": 30.0,
-                    "message": (
-                        f"Running 2-model Ensemble on {src.name}..."
-                        if is_ensemble
-                        else f"Separating {src.name} with {model_filename}..."
-                    ),
-                }
-            )
-
-            output_files = self.separator.separate(str(src))
+            try:
+                output_files = _run_with_precision(precision_mode)
+            except (Exception, SystemExit) as exc:
+                # Retry once in safe FP32 if FP16/autocast produced NaN/Inf or a CUDA/model-load error
+                err_lower = str(exc).lower()
+                fp16_or_cuda = (
+                    isinstance(exc, SystemExit)
+                    or "non-finite" in err_lower
+                    or "nan" in err_lower
+                    or "cuda" in err_lower
+                    or "cudnn" in err_lower
+                    or "half" in err_lower
+                )
+                if backend == "cuda" and precision_mode != "fp32" and fp16_or_cuda:
+                    sys.stderr.write(
+                        f"[worker] {precision_mode} failed ({exc}); retrying in FP32\n"
+                    )
+                    self.unload()
+                    output_files = _run_with_precision("fp32")
+                else:
+                    raise
             elapsed = round(time.perf_counter() - t0, 2)
 
             stems = []
@@ -777,6 +950,19 @@ def main() -> None:
                         "error": f"Unknown command: {cmd}",
                     }
                 )
+        except SystemExit as exc:
+            # Upstream audio-separator (e.g. mdxc_separator.load_model) calls sys.exit(1) on
+            # RuntimeError (corrupt checkpoint, CUDA OOM, unsupported kernel). Keep worker alive.
+            sys.stderr.write(traceback.format_exc() + "\n")
+            engine.unload()
+            emit(
+                {
+                    "type": "result",
+                    "id": req_id,
+                    "ok": False,
+                    "error": f"Model load failed (code {exc.code}). If the model download was interrupted, delete it from the models folder and retry, or check GPU VRAM/driver.",
+                }
+            )
         except Exception as exc:
             sys.stderr.write(traceback.format_exc() + "\n")
             emit(

@@ -27,6 +27,7 @@ pub struct ProgressEvent {
 
 pub struct WorkerManager {
     project_root: PathBuf,
+    start_lock: Mutex<()>,
     stdin: Arc<Mutex<Option<ChildStdin>>>,
     child: Arc<Mutex<Option<Child>>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
@@ -39,6 +40,7 @@ impl WorkerManager {
     pub fn new(project_root: PathBuf) -> Self {
         Self {
             project_root,
+            start_lock: Mutex::new(()),
             stdin: Arc::new(Mutex::new(None)),
             child: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(HashMap::new())),
@@ -48,6 +50,7 @@ impl WorkerManager {
     }
 
     pub async fn ensure_started(&self, app: &AppHandle) -> Result<(), String> {
+        let _start_guard = self.start_lock.lock().await;
         {
             let mut guard = self.child.lock().await;
             if let Some(child) = guard.as_mut() {
@@ -67,7 +70,7 @@ impl WorkerManager {
 
         if !python_exe.exists() {
             return Err(format!(
-                "CUDA worker environment not found at {}. Run `uv sync --directory worker --python 3.11`.",
+                "AI engine not installed yet (missing {}). Open \"UVR Studio - Set up AI engine\" from the Start menu or run setup.bat.",
                 python_exe.display()
             ));
         }
@@ -226,11 +229,20 @@ impl WorkerManager {
             }
         });
 
-        match tokio::time::timeout(std::time::Duration::from_secs(30), ready_rx).await {
+        match tokio::time::timeout(std::time::Duration::from_secs(90), ready_rx).await {
             Ok(Ok(Ok(()))) => Ok(()),
-            Ok(Ok(Err(e))) => Err(e),
-            Ok(Err(_)) => Err("Worker handshake channel closed".to_string()),
-            Err(_) => Err("Timed out waiting for CUDA worker startup".to_string()),
+            Ok(Ok(Err(e))) => {
+                self.shutdown().await;
+                Err(e)
+            }
+            Ok(Err(_)) => {
+                self.shutdown().await;
+                Err("Worker handshake channel closed".to_string())
+            }
+            Err(_) => {
+                self.shutdown().await;
+                Err("Timed out waiting for AI worker startup (90s)".to_string())
+            }
         }
     }
 
@@ -335,15 +347,30 @@ fn crash_detail(exit_code: Option<i32>, tail: &[String], log_path: &Path) -> Str
             }
         });
 
-    let logged = std::fs::write(log_path, format!("{code}\n\n{}\n", tail.join("\n"))).is_ok();
+    let log_content = format!("{code}\n\n{}\n", tail.join("\n"));
+    let written_path = if std::fs::write(log_path, &log_content).is_ok() {
+        Some(log_path.to_path_buf())
+    } else {
+        let fallback = std::env::temp_dir().join("utwo-uvr-worker-crash.log");
+        std::fs::write(&fallback, &log_content).ok().map(|_| fallback)
+    };
+
+    let joined_lower = tail.join("\n").to_ascii_lowercase();
+    let missing_vcredist = joined_lower.contains("winerror 126")
+        || joined_lower.contains("fbgemm.dll")
+        || joined_lower.contains("vcruntime")
+        || joined_lower.contains("msvcp140");
 
     let mut out = code;
     if let Some(k) = key {
         out.push_str(": ");
         out.push_str(&k);
     }
-    if logged {
-        out.push_str(&format!(" — log: {}", log_path.display()));
+    if missing_vcredist {
+        out.push_str(" (install Microsoft Visual C++ 2015-2022 Redistributable x64)");
+    }
+    if let Some(lp) = written_path {
+        out.push_str(&format!(" — log: {}", lp.display()));
     }
     out
 }

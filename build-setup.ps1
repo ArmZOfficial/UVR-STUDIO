@@ -10,8 +10,13 @@ if ($LASTEXITCODE -ne 0) { throw "app build failed" }
 Copy-Item "$root\src-tauri\target\release\utwo-uvr.exe" "$root\UTWO UVR Studio.exe" -Force
 
 Write-Host "==> Building installer (embeds app + worker + uv.exe)" -ForegroundColor White
-cargo build --release --manifest-path "$root\installer\Cargo.toml"
-if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+Push-Location "$root\installer"
+try {
+    cargo build --release
+    if ($LASTEXITCODE -ne 0) { throw "installer build failed" }
+} finally {
+    Pop-Location
+}
 
 $version = (Get-Content "$root\src-tauri\tauri.conf.json" -Raw | ConvertFrom-Json).version
 New-Item -ItemType Directory -Force "$root\dist" | Out-Null

@@ -12,8 +12,8 @@ use windows_sys::Win32::System::Console::{
     ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Registry::{
-    RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, REG_SZ,
-    RRF_RT_REG_SZ,
+    RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
+    REG_DWORD, REG_SZ, RRF_RT_REG_SZ,
 };
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
@@ -131,6 +131,101 @@ pub fn reg_delete() {
     unsafe {
         RegDeleteTreeW(HKEY_CURRENT_USER, wide(UNINSTALL_KEY).as_ptr());
     }
+}
+
+fn reg_read_str(root: HKEY, subkey: &str, name: &str) -> Option<String> {
+    let mut buf = vec![0u16; 512];
+    let mut len = (buf.len() * 2) as u32;
+    let rc = unsafe {
+        RegGetValueW(
+            root,
+            wide(subkey).as_ptr(),
+            wide(name).as_ptr(),
+            RRF_RT_REG_SZ,
+            std::ptr::null_mut(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+        )
+    };
+    if rc != 0 {
+        return None;
+    }
+    let n = (len as usize / 2).saturating_sub(1);
+    let s = String::from_utf16_lossy(&buf[..n]);
+    (!s.is_empty()).then_some(s)
+}
+
+/// Find nvidia-smi on PATH or standard NVIDIA install locations.
+pub fn find_nvidia_smi() -> Option<PathBuf> {
+    if capture("nvidia-smi", &["--version"]).is_some() {
+        return Some(PathBuf::from("nvidia-smi"));
+    }
+    let sys_root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let sys32 = sys_root.join("System32").join("nvidia-smi.exe");
+    if sys32.is_file() {
+        return Some(sys32);
+    }
+    if let Some(pf) = std::env::var_os("ProgramFiles").map(PathBuf::from) {
+        let nvsmi = pf.join("NVIDIA Corporation").join("NVSMI").join("nvidia-smi.exe");
+        if nvsmi.is_file() {
+            return Some(nvsmi);
+        }
+    }
+    None
+}
+
+/// PyTorch & ONNX Runtime on Windows require Microsoft Visual C++ 2015–2022 Redistributable (x64).
+pub fn has_vcredist_x64() -> bool {
+    let sys_root = std::env::var_os("SystemRoot").map(PathBuf::from).unwrap_or_else(|| PathBuf::from(r"C:\Windows"));
+    let sys32 = sys_root.join("System32");
+    sys32.join("vcruntime140_1.dll").is_file() && sys32.join("msvcp140.dll").is_file()
+}
+
+/// Download and install Microsoft Visual C++ 2015–2022 Redistributable (x64).
+pub fn install_vcredist_x64() -> bool {
+    let script = "$p=Join-Path $env:TEMP 'utwo_vc_redist.x64.exe';\
+        [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;\
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://aka.ms/vs/17/release/vc_redist.x64.exe' -OutFile $p;\
+        $proc=Start-Process -FilePath $p -ArgumentList '/install /passive /norestart' -Verb RunAs -PassThru -Wait;\
+        Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue;\
+        if($proc.ExitCode -eq 0 -or $proc.ExitCode -eq 3010 -or $proc.ExitCode -eq 1638){exit 0}else{exit 1}";
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    has_vcredist_x64()
+}
+
+/// Check if Microsoft Edge WebView2 Runtime is installed (required by Tauri on Windows 10).
+pub fn has_webview2() -> bool {
+    const KEYS: &[(HKEY, &str)] = &[
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        (HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+        (HKEY_CURRENT_USER, r"Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"),
+    ];
+    KEYS.iter().any(|(root, key)| {
+        reg_read_str(*root, key, "pv").is_some_and(|v| v != "0.0.0.0")
+    })
+}
+
+/// Download and silently install Evergreen WebView2 Runtime (per-user, no admin needed).
+pub fn install_webview2() -> bool {
+    let script = "$p=Join-Path $env:TEMP 'utwo_webview2_setup.exe';\
+        [Net.ServicePointManager]::SecurityProtocol=[Net.SecurityProtocolType]::Tls12;\
+        Invoke-WebRequest -UseBasicParsing -Uri 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $p;\
+        Start-Process -FilePath $p -ArgumentList '/silent /install' -Wait;\
+        Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue";
+    let _ = Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+    has_webview2()
 }
 
 /// Run a command hidden and return trimmed stdout (None if it failed).

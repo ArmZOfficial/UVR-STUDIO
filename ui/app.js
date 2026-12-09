@@ -214,8 +214,13 @@ function toast(msg, kind = "info") {
   const div = document.createElement("div");
   div.className = `toast ${kind === "ok" ? "toast-ok" : kind === "err" ? "toast-err" : ""}`;
   div.textContent = msg;
+  const ttl = kind === "err" ? 12000 : 4200;
+  const timer = setTimeout(() => div.remove(), ttl);
+  div.addEventListener("dblclick", () => {
+    clearTimeout(timer);
+    div.remove();
+  });
   el.toastRoot.appendChild(div);
-  setTimeout(() => div.remove(), 4200);
 }
 
 function fmtTime(sec) {
@@ -324,8 +329,8 @@ function updateGpuStatusUI() {
     const gb = w.vram_mb ? ` · ${(w.vram_mb / 1024).toFixed(0)}GB` : "";
     el.pillGpu.title = `${w.gpu_name}${gb} (${(w.backend || "gpu").toUpperCase()})`;
   } else {
-    el.pillGpu.classList.add("pill-loading");
-    el.gpuLabel.textContent = t("status.gpu.error");
+    el.pillGpu.classList.add("pill-ok");
+    el.gpuLabel.textContent = t("status.cpu.ready");
     el.pillGpu.title = w.gpu_name || "CPU";
   }
 
@@ -369,6 +374,7 @@ async function initSystem() {
     el.pillGpu.classList.remove("pill-loading", "pill-ok", "pill-busy");
     el.pillGpu.classList.add("pill-err");
     el.gpuLabel.textContent = t("status.gpu.error");
+    el.pillGpu.title = String(err);
     toast(t("toast.error", { msg: err }), "err");
   }
 }
@@ -1372,6 +1378,15 @@ function setLanguage(nextLang) {
 // =====================================================================
 el.langSelector.querySelectorAll("button[data-lang]").forEach((btn) => {
   btn.addEventListener("click", () => setLanguage(btn.dataset.lang));
+});
+
+el.pillGpu.addEventListener("click", () => {
+  if (!state.system && !state.isSeparating) {
+    el.pillGpu.classList.remove("pill-err");
+    el.pillGpu.classList.add("pill-loading");
+    el.gpuLabel.textContent = t("status.gpu.loading");
+    initSystem();
+  }
 });
 
 el.btnMore.addEventListener("click", (e) => {

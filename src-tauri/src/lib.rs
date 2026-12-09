@@ -37,8 +37,10 @@ struct SeparateRequest {
 /// Locate the UTWO UVR project root (works both during `cargo run` and when launched from target/release or root).
 fn resolve_project_root() -> PathBuf {
     let mut candidates = Vec::new();
+    let mut exe_dir_fallback = None;
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            exe_dir_fallback = Some(dir.to_path_buf());
             candidates.push(dir.to_path_buf());
             if let Some(p1) = dir.parent() {
                 candidates.push(p1.to_path_buf());
@@ -57,14 +59,74 @@ fn resolve_project_root() -> PathBuf {
             candidates.push(p.to_path_buf());
         }
     }
-    candidates.push(PathBuf::from(r"E:\CandyCore\UTWO UVR"));
 
     for c in candidates {
         if c.join("worker").join("worker.py").exists() {
             return c;
         }
     }
-    PathBuf::from(r"E:\CandyCore\UTWO UVR")
+    exe_dir_fallback
+        .or_else(|| std::env::current_dir().ok())
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+/// Sanitize an audio file stem into a safe Windows directory name while preserving
+/// Unicode characters including Thai vowels and tone marks (combining marks).
+fn sanitize_song_slug(stem: &str) -> String {
+    let cleaned: String = stem
+        .chars()
+        .map(|c| {
+            if c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+
+    // Trim spaces/dots (Windows forbids trailing dots or spaces in folder names) and cap length
+    // so output folder + stem filename + atomic temp suffix never exceeds MAX_PATH (260 chars).
+    let trimmed = cleaned.trim_matches(|c: char| c.is_whitespace() || c == '.');
+    let mut slug: String = trimmed.chars().take(48).collect();
+    slug = slug
+        .trim_end_matches(|c: char| c.is_whitespace() || c == '.')
+        .to_string();
+
+    if slug.is_empty() {
+        return "track".to_string();
+    }
+
+    let upper = slug.to_ascii_uppercase();
+    let is_reserved = matches!(
+        upper.as_str(),
+        "CON"
+            | "PRN"
+            | "AUX"
+            | "NUL"
+            | "COM1"
+            | "COM2"
+            | "COM3"
+            | "COM4"
+            | "COM5"
+            | "COM6"
+            | "COM7"
+            | "COM8"
+            | "COM9"
+            | "LPT1"
+            | "LPT2"
+            | "LPT3"
+            | "LPT4"
+            | "LPT5"
+            | "LPT6"
+            | "LPT7"
+            | "LPT8"
+            | "LPT9"
+    );
+    if is_reserved {
+        format!("_{slug}")
+    } else {
+        slug
+    }
 }
 
 #[tauri::command]
@@ -107,21 +169,12 @@ async fn separate_track(
     req: SeparateRequest,
 ) -> Result<Value, String> {
     let input_path = Path::new(&req.input_path);
-    let song_slug = input_path
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("track")
-        .chars()
-        .map(|c| {
-            if c.is_alphanumeric() || c == '-' || c == '_' || c == ' ' {
-                c
-            } else {
-                '_'
-            }
-        })
-        .collect::<String>()
-        .trim()
-        .to_string();
+    let song_slug = sanitize_song_slug(
+        input_path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .unwrap_or("track"),
+    );
 
     let base_out = req
         .output_dir
@@ -129,11 +182,7 @@ async fn separate_track(
         .map(PathBuf::from)
         .unwrap_or_else(|| state.project_root.join("output"));
 
-    let job_out = base_out.join(if song_slug.is_empty() {
-        "track".to_string()
-    } else {
-        song_slug
-    });
+    let job_out = base_out.join(song_slug);
 
     std::fs::create_dir_all(&job_out)
         .map_err(|e| format!("Failed creating output folder: {e}"))?;
@@ -198,15 +247,19 @@ async fn export_custom_mix(
 fn open_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
-        let p = Path::new(&path);
+        let normalized = path
+            .strip_prefix(r"\\?\")
+            .unwrap_or(&path)
+            .replace('/', "\\");
+        let p = Path::new(&normalized);
         if p.is_file() {
             std::process::Command::new("explorer")
-                .args(["/select,", &path])
+                .args(["/select,", &normalized])
                 .spawn()
                 .map_err(|e| format!("Explorer error: {e}"))?;
         } else {
             std::process::Command::new("explorer")
-                .arg(&path)
+                .arg(&normalized)
                 .spawn()
                 .map_err(|e| format!("Explorer error: {e}"))?;
         }
@@ -246,9 +299,10 @@ pub fn run() {
         .register_uri_scheme_protocol("stem", |_ctx, request| {
             let uri = request.uri().to_string();
             let raw_path = uri
-                .split("path=")
-                .nth(1)
-                .map(|s| s.split('&').next().unwrap_or(s))
+                .split_once('?')
+                .and_then(|(_, q)| {
+                    q.split('&').find_map(|pair| pair.strip_prefix("path="))
+                })
                 .and_then(|enc| urlencoding::decode(enc).ok())
                 .map(|c| c.into_owned());
 
@@ -304,6 +358,17 @@ pub fn run() {
 mod tests {
     use super::*;
     use std::path::PathBuf;
+
+    #[test]
+    fn test_sanitize_song_slug_preserves_thai_and_caps_length() {
+        assert_eq!(sanitize_song_slug("เพลงรักนี้ที่บ้าน"), "เพลงรักนี้ที่บ้าน");
+        assert_eq!(sanitize_song_slug("a:b/c*d?e"), "a_b_c_d_e");
+        assert_eq!(sanitize_song_slug("CON"), "_CON");
+        assert_eq!(sanitize_song_slug("..."), "track");
+        assert_eq!(sanitize_song_slug("song... "), "song");
+        let long = "ก".repeat(100);
+        assert_eq!(sanitize_song_slug(&long).chars().count(), 48);
+    }
 
     #[test]
     fn test_onnx_cpp_ffi_bridge() {

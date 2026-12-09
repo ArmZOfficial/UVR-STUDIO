@@ -51,6 +51,7 @@ fn main() {
         ("worker/pyproject-cuda.toml", root.join("worker").join("pyproject.toml")),
         ("worker/pyproject-directml.toml", root.join("worker").join("pyproject-directml.toml")),
         ("worker/uv.lock", root.join("worker").join("uv.lock")),
+        ("worker/uv-cuda.lock", root.join("worker").join("uv.lock")),
         ("tools/uv.exe", find_uv()),
     ];
 

@@ -4,9 +4,12 @@ version = "0.1.0"
 description = "Universal DirectML (DX12 GPU: AMD Radeon, Intel Arc/iGPU, GTX 10xx) + CPU worker for UTWO UVR Studio"
 requires-python = ">=3.10,<3.12"
 dependencies = [
-    "audio-separator[gpu]>=0.30.0",
+    "audio-separator[dml]>=0.30.0",
     "imageio-ffmpeg>=0.6.0",
     "soundfile>=0.13.0",
-    "torch-directml>=0.2.5",
+    "torch-directml>=0.2.5.dev240914",
     "onnxruntime-directml>=1.19.0",
 ]
+
+[tool.uv]
+prerelease = "if-necessary-or-explicit"

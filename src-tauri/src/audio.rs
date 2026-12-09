@@ -45,20 +45,44 @@ pub struct MixExportResult {
     pub size_bytes: u64,
 }
 
-pub fn probe_audio(path: &str) -> Result<AudioInfo, String> {
-    let p = Path::new(path);
-    let meta = std::fs::metadata(p).map_err(|e| format!("Cannot read file metadata: {e}"))?;
-    let file = File::open(p).map_err(|e| format!("Cannot open audio file: {e}"))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
+fn probe_with_fallback(path: &Path) -> Result<symphonia::core::probe::ProbeResult, String> {
     let mut hint = Hint::new();
-    if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+    let has_ext = path.extension().and_then(|e| e.to_str()).is_some();
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         hint.with_extension(ext);
     }
 
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| format!("Unsupported or unreadable audio format: {e}"))?;
+    let file = File::open(path).map_err(|e| format!("Cannot open audio file: {e}"))?;
+    let mss = MediaSourceStream::new(Box::new(file), Default::default());
+    match symphonia::default::get_probe().format(
+        &hint,
+        mss,
+        &FormatOptions::default(),
+        &MetadataOptions::default(),
+    ) {
+        Ok(res) => Ok(res),
+        Err(first_err) if has_ext => {
+            // Retry without extension hint in case the file extension doesn't match its container
+            // (e.g. an M4A/WAV downloaded and renamed to .mp3).
+            let file2 = File::open(path).map_err(|e| format!("Cannot open audio file: {e}"))?;
+            let mss2 = MediaSourceStream::new(Box::new(file2), Default::default());
+            symphonia::default::get_probe()
+                .format(
+                    &Hint::new(),
+                    mss2,
+                    &FormatOptions::default(),
+                    &MetadataOptions::default(),
+                )
+                .map_err(|_| format!("Unsupported or unreadable audio format: {first_err}"))
+        }
+        Err(e) => Err(format!("Unsupported or unreadable audio format: {e}")),
+    }
+}
+
+pub fn probe_audio(path: &str) -> Result<AudioInfo, String> {
+    let p = Path::new(path);
+    let meta = std::fs::metadata(p).map_err(|e| format!("Cannot read file metadata: {e}"))?;
+    let probed = probe_with_fallback(p)?;
 
     let format = probed.format;
     let track = format
@@ -93,17 +117,7 @@ pub fn probe_audio(path: &str) -> Result<AudioInfo, String> {
 /// Decode an audio file to interleaved stereo f32 samples (and return sample_rate).
 fn decode_to_stereo_f32(path: &str) -> Result<(Vec<f32>, u32), String> {
     let p = Path::new(path);
-    let file = File::open(p).map_err(|e| format!("Cannot open file '{path}': {e}"))?;
-    let mss = MediaSourceStream::new(Box::new(file), Default::default());
-
-    let mut hint = Hint::new();
-    if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-        hint.with_extension(ext);
-    }
-
-    let probed = symphonia::default::get_probe()
-        .format(&hint, mss, &FormatOptions::default(), &MetadataOptions::default())
-        .map_err(|e| format!("Failed to probe '{path}': {e}"))?;
+    let probed = probe_with_fallback(p)?;
 
     let mut format = probed.format;
     let track = format
