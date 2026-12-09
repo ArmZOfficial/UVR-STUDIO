@@ -86,6 +86,9 @@ impl WorkerManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PYTHONFAULTHANDLER", "1")
+            // UTF-8 everywhere (pipes, open(), subprocess) regardless of the Windows locale
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONIOENCODING", "utf-8:backslashreplace")
             .kill_on_drop(true);
         if self.safe_gpu.load(Ordering::SeqCst) {
             cmd.env("UTWO_SAFE_GPU", "1");

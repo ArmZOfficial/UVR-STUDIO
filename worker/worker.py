@@ -20,11 +20,14 @@ import traceback
 from pathlib import Path
 from typing import Any
 
-# Ensure stdout uses UTF-8 on Windows
+# The host speaks UTF-8 on every pipe. Windows would otherwise decode stdin with the ANSI
+# code page (cp874 / cp1252), garbling Thai file paths; stderr must never raise on odd text.
+if hasattr(sys.stdin, "reconfigure"):
+    sys.stdin.reconfigure(encoding="utf-8", errors="replace")
 if hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", line_buffering=True)
+    sys.stdout.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
 if hasattr(sys.stderr, "reconfigure"):
-    sys.stderr.reconfigure(encoding="utf-8", line_buffering=True)
+    sys.stderr.reconfigure(encoding="utf-8", errors="backslashreplace", line_buffering=True)
 
 _STDOUT_LOCK = threading.Lock()
 _REAL_STDOUT = sys.stdout
