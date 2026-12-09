@@ -1,0 +1,170 @@
+/* =====================================================================
+   UTWO UVR Studio — theme.css
+   Design tokens + materials ported 1:1 from utwo-web/app/globals.css
+   so the desktop app and the website share the same look.
+   Put this file in ui/ and load it BEFORE styles.css:
+     <link rel="stylesheet" href="theme.css" />
+     <link rel="stylesheet" href="styles.css" />
+   Fonts must be bundled locally (the app runs offline) — see HANDOFF.md §3.
+   ===================================================================== */
+
+@font-face { font-family: "Geist"; src: url("./fonts/Geist-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("./fonts/GeistMono-Variable.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Anuphan"; src: url("./fonts/Anuphan-Variable.woff2") format("woff2"); font-weight: 100 700; font-display: swap; }
+
+:root {
+  /* surface */
+  --bg: #0b0b0d;
+  --bg-grad: linear-gradient(180deg, #0e0e10 0%, #09090a 50%, #0b0b0d 100%);
+  --well: rgba(0, 0, 0, .28);          /* inset wells: file card, preset/choice cards */
+  --line: rgba(255, 255, 255, .07);
+  --line-2: rgba(255, 255, 255, .12);
+  --line-3: rgba(255, 255, 255, .38);  /* selected outline */
+
+  /* text */
+  --fg: #f2f2f3;
+  --fg-2: #d6d6db;
+  --soft: #a4a4ac;
+  --muted: #8e8e96;
+  --faint: #6e6e76;
+
+  /* signal colours (same as utwo-web BPM / Loudness lab) */
+  --ok: #7ce0a3;
+  --warn: #ffd257;
+  --bad: #ff8a80;
+  --info: #8bc8f5;
+
+  /* stem colours */
+  --stem-vocals: #8bc8f5;
+  --stem-drums: #ff8a80;
+  --stem-bass: #ffd257;
+  --stem-guitar: #f66bb0;
+  --stem-piano: #c084fc;
+  --stem-other: #b4b4bb;
+  --stem-instrumental: #7ce0a3;
+
+  /* shape */
+  --r-panel: 24px;   /* sidebar panels, transport bar */
+  --r-lane: 18px;    /* stem lanes */
+  --r-card: 16px;    /* preset / choice / file card */
+  --r-pill: 999px;
+
+  --ease-out: cubic-bezier(.16, 1, .3, 1);
+  --ease-pop: cubic-bezier(.22, 1.25, .36, 1);
+
+  --font: "Geist", "Anuphan", system-ui, sans-serif;   /* Geist has no Thai glyphs → Anuphan renders Thai */
+  --mono: "Geist Mono", ui-monospace, Consolas, monospace;
+}
+
+html, body { background: var(--bg); color: var(--fg); font-family: var(--font); -webkit-font-smoothing: antialiased; }
+button { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }
+::selection { background: #fff; color: #000; }
+
+/* app background: silk light bands (no grid lines) */
+.app-shell {
+  background:
+    radial-gradient(60% 700px at 50% -240px, rgba(255,255,255,.10), transparent 70%),
+    radial-gradient(720px 620px at 4% 30%, rgba(255,255,255,.045), transparent 70%),
+    radial-gradient(820px 700px at 98% 80%, rgba(255,255,255,.04), transparent 70%),
+    repeating-linear-gradient(104deg, transparent 0, transparent 380px, rgba(255,255,255,.022) 500px, transparent 640px, transparent 980px),
+    var(--bg-grad);
+}
+
+/* ── materials ─────────────────────────────────────────── */
+/* .glass = few large surfaces only (topbar, sidebar panels, transport, popovers) — uses backdrop-filter */
+.glass {
+  position: relative; isolation: isolate;
+  background: linear-gradient(160deg, rgba(255,255,255,.055) 0%, rgba(255,255,255,0) 36%, rgba(255,255,255,.015) 100%), rgba(12,12,14,.58);
+  backdrop-filter: blur(18px) saturate(160%) brightness(.82);
+  -webkit-backdrop-filter: blur(18px) saturate(160%) brightness(.82);
+  border: 1px solid rgba(255,255,255,.055);
+  box-shadow: inset 1.5px 1.5px 0 -.5px rgba(255,255,255,.36), inset -1px -1px 0 -.5px rgba(255,255,255,.10), inset 0 0 28px rgba(0,0,0,.4), 0 22px 56px -12px rgba(0,0,0,.9);
+}
+/* .glite = repeated items (stem lanes) — NO backdrop-filter so scrolling/redraw stays cheap */
+.glite {
+  background: linear-gradient(160deg, rgba(255,255,255,.07) 0%, rgba(255,255,255,.01) 38%, rgba(255,255,255,.02) 100%), rgba(16,16,19,.72);
+  border: 1px solid rgba(255,255,255,.055);
+  box-shadow: inset 1.5px 1.5px 0 -.5px rgba(255,255,255,.30), inset -1px -1px 0 -.5px rgba(255,255,255,.08), 0 18px 40px -16px rgba(0,0,0,.9);
+}
+/* small glossy tile (file icon, drop icon) */
+.lens { background: rgba(255,255,255,.10); box-shadow: inset 1px 1px 0 -.5px rgba(255,255,255,.55), inset -1px -1px 0 -.5px rgba(255,255,255,.15), inset 0 0 14px rgba(0,0,0,.35), 0 6px 18px rgba(0,0,0,.6), 0 0 20px -8px rgba(255,255,255,.3); }
+
+.chrome { background: linear-gradient(180deg, #fff 0%, #dcdce0 40%, #7c7c84 64%, #f1f1f3 100%); -webkit-background-clip: text; background-clip: text; color: transparent; }
+.shiny { background: linear-gradient(110deg, #55555c 30%, #ececf0 48%, #55555c 66%); background-size: 260% 100%; -webkit-background-clip: text; background-clip: text; color: transparent; animation: shiny 5s cubic-bezier(.45,0,.55,1) infinite; }
+@keyframes shiny { 0% { background-position: 100% 0 } 70%, 100% { background-position: -60% 0 } }
+.tglow { filter: drop-shadow(0 0 16px rgba(255,255,255,.10)); }
+
+/* UTWO logo, chrome-tinted (copy utwo-logo.png to ui/assets/) */
+.logo { display: block; width: 46px; height: 30px; background: linear-gradient(115deg, #9a9aa2 0%, #e9e9ec 30%, #fff 42%, #8a8a92 52%, #d8d8dc 70%, #7a7a82 100%); -webkit-mask: url("./assets/utwo-logo.png") center/contain no-repeat; mask: url("./assets/utwo-logo.png") center/contain no-repeat; }
+
+/* orbiting light on the border (empty-state drop card) */
+@property --a { syntax: '<angle>'; inherits: false; initial-value: 0deg; }
+@keyframes orbit { to { --a: 360deg } }
+.rim-auto { position: absolute; inset: 0; border-radius: inherit; padding: 1px; pointer-events: none; -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0); -webkit-mask-composite: xor; mask: linear-gradient(#000 0 0) content-box exclude, linear-gradient(#000 0 0); background: conic-gradient(from var(--a), transparent 0deg, transparent 240deg, rgba(255,255,255,.65) 300deg, transparent 345deg); animation: orbit 9s linear infinite; }
+
+/* skeleton shimmer (processing lanes) */
+.shim { background: linear-gradient(90deg, rgba(255,255,255,.04) 0%, rgba(255,255,255,.12) 50%, rgba(255,255,255,.04) 100%); background-size: 200% 100%; animation: shim 1.8s linear infinite; }
+@keyframes shim { from { background-position: 200% 0 } to { background-position: -200% 0 } }
+
+.pop { animation: pop .3s var(--ease-pop) both; transform-origin: top right; }
+@keyframes pop { from { opacity: 0; transform: translateY(-6px) scale(.97) } to { opacity: 1; transform: none } }
+
+/* ── controls ──────────────────────────────────────────── */
+.btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 10px; min-height: 50px; padding: 0 26px; border: 0; border-radius: var(--r-pill); background: linear-gradient(180deg, #fff, #e2e2e6); color: #000; font-size: 15px; font-weight: 600; cursor: pointer; box-shadow: 0 0 16px -8px rgba(255,255,255,.45), 0 0 44px -22px rgba(255,255,255,.28); transition: transform .1s, filter .15s; }
+.btn-primary:hover:not(:disabled) { filter: brightness(1.04); }
+.btn-primary:active:not(:disabled) { transform: scale(.985); }
+.btn-primary:disabled { background: rgba(255,255,255,.08); color: var(--muted); box-shadow: none; cursor: not-allowed; }
+
+.btn-ghost { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; border-radius: var(--r-pill); border: 1px solid rgba(255,255,255,.1); background: rgba(255,255,255,.04); color: var(--fg-2); font-size: 13.5px; cursor: pointer; transition: background .2s, color .2s; }
+.btn-ghost:hover:not(:disabled) { background: rgba(255,255,255,.09); color: #fff; }
+.btn-ghost:disabled { opacity: .45; cursor: not-allowed; }
+.btn-icon { width: 44px; padding: 0; justify-content: center; }
+
+/* segmented control — selected item uses aria-pressed="true" OR .active (app.js already toggles .active) */
+.seg { display: flex; padding: 3px; border-radius: var(--r-pill); background: rgba(0,0,0,.35); border: 1px solid var(--line); }
+.seg > button { flex: 1; border: 0; background: transparent; color: var(--muted); font-size: 13px; font-weight: 500; min-height: 36px; padding: 0 14px; border-radius: var(--r-pill); white-space: nowrap; cursor: pointer; transition: background .2s, color .2s; }
+.seg > button[aria-pressed="true"], .seg > button.active { background: rgba(255,255,255,.12); color: #fff; box-shadow: inset 0 1px rgba(255,255,255,.18); }
+
+/* numbered step header */
+.step { display: flex; align-items: center; gap: 10px; font-size: 14px; font-weight: 600; }
+.step > b { width: 24px; height: 24px; border-radius: 50%; display: grid; place-items: center; font-size: 12px; background: rgba(255,255,255,.12); box-shadow: inset 1px 1px 0 -.5px rgba(255,255,255,.5); }
+.is-locked { opacity: .5; pointer-events: none; }
+
+/* big radio card (step 2 mode choice) */
+.choice { display: flex; align-items: center; gap: 12px; width: 100%; text-align: left; padding: 12px 14px; border-radius: var(--r-card); border: 1px solid var(--line); background: rgba(0,0,0,.25); cursor: pointer; transition: border-color .2s, background .2s; }
+.choice:hover { border-color: rgba(255,255,255,.18); }
+.choice[aria-pressed="true"] { border-color: var(--line-3); background: rgba(255,255,255,.07); box-shadow: inset 1px 1px 0 -.5px rgba(255,255,255,.4); }
+.choice .radio { flex: 0 0 auto; width: 20px; height: 20px; box-sizing: border-box; border-radius: 50%; border: 1.5px solid rgba(255,255,255,.3); display: grid; place-items: center; }
+.choice .radio::after { content: ""; width: 10px; height: 10px; border-radius: 50%; background: #fff; transform: scale(0); transition: transform .35s var(--ease-pop); }
+.choice[aria-pressed="true"] .radio::after { transform: scale(1); }
+
+/* lane toggle pills: ปิด (mute) / เดี่ยว (solo) */
+.tg { min-width: 46px; height: 32px; padding: 0 10px; border-radius: var(--r-pill); border: 1px solid var(--line-2); background: rgba(255,255,255,.04); color: var(--soft); font-size: 12px; font-weight: 600; cursor: pointer; transition: background .2s, color .2s; }
+.tg.active-mute { background: var(--bad); border-color: var(--bad); color: #1a0b0a; }
+.tg.active-solo { background: var(--fg); border-color: var(--fg); color: #000; }
+
+/* status pill */
+.pill { display: inline-flex; align-items: center; gap: 8px; padding: 8px 16px; border-radius: var(--r-pill); font-size: 13px; color: #c9c9cf; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.1); }
+.pill .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); }
+.pill.pill-ok { background: rgba(124,224,163,.08); border-color: rgba(124,224,163,.25); }
+.pill.pill-ok .dot { background: var(--ok); box-shadow: 0 0 8px var(--ok); }
+.pill.pill-loading, .pill.pill-busy { color: var(--warn); background: rgba(255,210,87,.08); border-color: rgba(255,210,87,.3); }
+.pill.pill-loading .dot, .pill.pill-busy .dot { background: var(--warn); box-shadow: 0 0 8px var(--warn); animation: pulse 1.2s ease-in-out infinite; }
+.pill.pill-err { color: var(--bad); background: rgba(255,138,128,.08); border-color: rgba(255,138,128,.3); }
+.pill.pill-err .dot { background: var(--bad); }
+@keyframes pulse { 0%, 100% { opacity: .45 } 50% { opacity: 1 } }
+
+input[type="range"] { accent-color: var(--fg); cursor: pointer; margin: 0; }
+kbd { font-family: var(--mono); font-size: 11px; color: var(--fg-2); padding: 2px 7px; border-radius: 6px; border: 1px solid rgba(255,255,255,.14); background: rgba(255,255,255,.04); }
+.tabnum { font-variant-numeric: tabular-nums; }
+
+/* scrollbar — same as website */
+::-webkit-scrollbar { width: 11px; height: 11px; }
+::-webkit-scrollbar-track, ::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 999px; background: linear-gradient(180deg, rgba(255,255,255,.30), rgba(255,255,255,.12)) padding-box; }
+::-webkit-scrollbar-thumb:hover { background: linear-gradient(180deg, rgba(255,255,255,.5), rgba(255,255,255,.22)) padding-box; }
+
+@media (prefers-reduced-motion: reduce) {
+  .shiny, .rim-auto, .shim, .pop, .pill .dot { animation: none !important; }
+}

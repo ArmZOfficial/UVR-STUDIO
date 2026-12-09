@@ -1,0 +1,23 @@
+# build output
+target/
+dist/
+src-tauri/gen/schemas/
+/UTWO UVR Studio.exe
+
+# Python worker environment (installed by setup.bat)
+worker/.venv/
+worker/bin/
+worker/pyproject-cuda.toml
+__pycache__/
+*.pyc
+
+# AI models download on first use
+models/
+
+# user results / logs
+output/
+setup-log.txt
+
+# misc
+UTWO-UVR-design-handoff.zip
+.claude/

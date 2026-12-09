@@ -1,0 +1,95 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UTWO UVR Studio — Ready</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;family=Anuphan:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0b0b0d}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:#c9c9cf}a:hover{color:#fff}
+.glass{position:relative;isolation:isolate;background:linear-gradient(160deg,rgba(255,255,255,.055) 0%,rgba(255,255,255,0) 36%,rgba(255,255,255,.015) 100%),rgba(12,12,14,.58);backdrop-filter:blur(18px) saturate(160%) brightness(.82);-webkit-backdrop-filter:blur(18px) saturate(160%) brightness(.82);border:1px solid rgba(255,255,255,.055);box-shadow:inset 1.5px 1.5px 0 -.5px rgba(255,255,255,.36),inset -1px -1px 0 -.5px rgba(255,255,255,.10),inset 0 0 28px rgba(0,0,0,.4),0 22px 56px -12px rgba(0,0,0,.9)}
+.chrome{background:linear-gradient(180deg,#fff 0%,#dcdce0 40%,#7c7c84 64%,#f1f1f3 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.shiny{background:linear-gradient(110deg,#55555c 30%,#ececf0 48%,#55555c 66%);background-size:260% 100%;-webkit-background-clip:text;background-clip:text;color:transparent;animation:shiny 5s cubic-bezier(.45,0,.55,1) infinite}@keyframes shiny{0%{background-position:100% 0}70%,100%{background-position:-60% 0}}
+.logo{display:block;background:linear-gradient(115deg,#9a9aa2 0%,#e9e9ec 30%,#fff 42%,#8a8a92 52%,#d8d8dc 70%,#7a7a82 100%);-webkit-mask:url(/_blob/739f743939b799013716af74e2416d0a) center/contain no-repeat;mask:url(/_blob/739f743939b799013716af74e2416d0a) center/contain no-repeat}
+.kick{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#8e8e96}
+.ghost{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:999px;font-size:13px;color:#d6d6db;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04)}
+.seg{display:flex;padding:3px;border-radius:999px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.07)}.seg button{border:0;background:transparent;color:#8e8e96;font-size:12px;font-weight:600;padding:7px 12px;border-radius:999px}.seg button[aria-pressed="true"]{background:rgba(255,255,255,.12);color:#fff;box-shadow:inset 0 1px rgba(255,255,255,.18)}
+.preset{display:flex;flex-direction:column;gap:6px;width:100%;text-align:left;padding:12px 14px;border-radius:16px;border:1px solid rgba(255,255,255,.06);background:rgba(0,0,0,.25)}.preset[aria-pressed="true"]{border-color:rgba(255,255,255,.38);background:rgba(255,255,255,.07);box-shadow:inset 1px 1px 0 -.5px rgba(255,255,255,.4)}
+.badge{font-size:11px;font-weight:600;padding:3px 9px;border-radius:999px;color:#e6e6ea;background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.12);white-space:nowrap}
+kbd{font-family:"Geist Mono",monospace;font-size:11px;color:#d6d6db;padding:2px 7px;border-radius:6px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04)}
+@keyframes orbit{to{--a:360deg}}@property --a{syntax:'<angle>';inherits:false;initial-value:0deg}
+.rim{position:absolute;inset:0;border-radius:inherit;padding:1px;pointer-events:none;-webkit-mask:linear-gradient(#000 0 0) content-box,linear-gradient(#000 0 0);-webkit-mask-composite:xor;mask:linear-gradient(#000 0 0) content-box exclude,linear-gradient(#000 0 0);background:conic-gradient(from var(--a),transparent 0deg,transparent 240deg,rgba(255,255,255,.65) 300deg,transparent 345deg);animation:orbit 9s linear infinite}
+</style>
+</helmet>
+<div style="position: relative; width: 100%; min-height: 900px; box-sizing: border-box; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 14px; font-family: Geist, Anuphan, system-ui, sans-serif; color: #f2f2f3; overflow: hidden; background: radial-gradient(60% 700px at 50% -240px, rgba(255,255,255,.10), transparent 70%), radial-gradient(720px 620px at 4% 30%, rgba(255,255,255,.045), transparent 70%), radial-gradient(820px 700px at 98% 80%, rgba(255,255,255,.04), transparent 70%), repeating-linear-gradient(104deg, transparent 0, transparent 380px, rgba(255,255,255,.022) 500px, transparent 640px, transparent 980px), linear-gradient(180deg, #0e0e10 0%, #09090a 50%, #0b0b0d 100%)">
+
+<header class="glass" style="display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; min-height: 60px; padding: 8px 10px 8px 20px; border-radius: 999px">
+<div style="display: flex; align-items: center; gap: 14px"><span class="logo" role="img" aria-label="UTWO" style="width: 46px; height: 30px"></span><div style="display: flex; align-items: baseline; gap: 10px"><span style="font-size: 15px; font-weight: 600">UVR Studio</span><span style="font-size: 12px; color: #8e8e96">Local stem separation</span></div></div>
+<div style="display: flex; gap: 8px">
+<span style="display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; font-size: 12px; color: #c9c9cf; background: rgba(124,224,163,.08); border: 1px solid rgba(124,224,163,.25)"><i style="width: 7px; height: 7px; border-radius: 50%; background: #7ce0a3; box-shadow: 0 0 8px #7ce0a3"></i>CUDA worker ready</span>
+<span style="display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; font-size: 12px; color: #c9c9cf; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.1)"><i style="width: 7px; height: 7px; border-radius: 50%; background: #7ce0a3"></i>ONNX Runtime bridge</span>
+</div>
+<div style="justify-self: end; display: flex; gap: 8px"><button class="ghost" type="button">Clear VRAM</button><button class="ghost" type="button">Output folder</button></div>
+</header>
+
+<main style="flex: 1; display: flex; flex-wrap: wrap; gap: 14px">
+<aside style="flex: 1 1 320px; max-width: 340px; display: flex; flex-direction: column; gap: 12px">
+<section class="glass" style="border-radius: 24px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span class="kick">Source</span><button type="button" style="border: 0; background: transparent; font-size: 13px; font-weight: 500; color: #c9c9cf; padding: 6px 0">Browse</button></div>
+<button type="button" style="display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 22px 12px; border-radius: 16px; border: 1.5px dashed rgba(255,255,255,.18); background: rgba(0,0,0,.25)">
+<svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#c9c9cf" stroke-width="1.8" stroke-linecap="round"><path d="M12 15V4M7 9l5-5 5 5M5 15v4h14v-4"></path></svg>
+<span style="font-size: 14px; font-weight: 600">Drop a track or browse</span>
+<span style="font-size: 12px; color: #8e8e96">WAV, FLAC, MP3, M4A, OGG</span>
+</button>
+</section>
+
+<section class="glass" style="flex: 1; border-radius: 24px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span class="kick">Model</span><div class="seg" role="group" aria-label="Separation mode"><button type="button" aria-pressed="true">Vocal / Inst</button><button type="button" aria-pressed="false">Stems</button></div></div>
+<button class="preset" type="button" aria-pressed="true"><span style="display: flex; justify-content: space-between; width: 100%"><span style="font-size: 14px; font-weight: 600">BS-RoFormer ViperX</span><span class="badge">SDR 12.97</span></span><span style="font-size: 12.5px; line-height: 1.45; color: #a4a4ac">Cleanest vocal / instrumental split. The default for covers.</span><span style="display: flex; justify-content: space-between; width: 100%; font-size: 11.5px; color: #8e8e96"><span>Vocals · Instrumental</span><span style="color: #7ce0a3">Cached · 610 MB</span></span></button>
+<button class="preset" type="button" aria-pressed="false"><span style="display: flex; justify-content: space-between; width: 100%"><span style="font-size: 14px; font-weight: 600">Mel-Band RoFormer</span><span class="badge">Ultra clean</span></span><span style="font-size: 12.5px; line-height: 1.45; color: #a4a4ac">Extra-clean vocals with less instrument bleed.</span><span style="display: flex; justify-content: space-between; width: 100%; font-size: 11.5px; color: #8e8e96"><span>Vocals · Instrumental</span><span>Downloads on first run</span></span></button>
+<div style="margin-top: auto; display: flex; justify-content: space-between; align-items: center; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.07)"><span class="kick">Export format</span><div class="seg" role="group" aria-label="Export format"><button type="button" aria-pressed="true">WAV</button><button type="button" aria-pressed="false">FLAC</button><button type="button" aria-pressed="false">MP3</button></div></div>
+</section>
+
+<section class="glass" style="border-radius: 24px; padding: 14px">
+<button type="button" disabled style="width: 100%; min-height: 50px; border: 0; border-radius: 999px; background: rgba(255,255,255,.08); color: #8e8e96; font-size: 15px; font-weight: 600; cursor: not-allowed">Separate track</button>
+</section>
+</aside>
+
+<section style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<div class="glass" style="display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 24px; opacity: .55">
+<span style="width: 46px; height: 46px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.12)"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="#c9c9cf"><path d="M7 4.5v15l13-7.5z"></path></svg></span>
+<span style="font-family: 'Geist Mono', monospace; font-size: 15px; color: #8e8e96; padding: 0 8px">00:00.0 / 00:00.0</span>
+<span style="margin-left: auto; font-size: 12px; color: #8e8e96; padding-right: 8px">Transport unlocks after separation</span>
+</div>
+
+<div style="flex: 1; display: flex; align-items: center; justify-content: center; padding: 24px">
+<div style="width: min(620px, 100%); display: flex; flex-direction: column; align-items: center; text-align: center; gap: 22px">
+<span class="glass" style="padding: 7px 15px; border-radius: 999px; font-size: 12.5px; color: #c9c9cf">NVIDIA CUDA 12.8 · Rust audio engine · 100% offline</span>
+<h1 style="margin: 0; font-size: 64px; line-height: 1; font-weight: 600; letter-spacing: -0.045em; filter: drop-shadow(0 0 16px rgba(255,255,255,.10))"><span class="chrome" style="display: block; padding-bottom: .06em">Drop a song.</span><span class="shiny" style="display: block; padding-bottom: .06em">Hear every stem.</span></h1>
+<p style="margin: 0; max-width: 500px; font-size: 16px; line-height: 1.65; color: #a4a4ac">Pick BS-RoFormer for the cleanest vocal / instrumental split, or BS-RoFormer SW and HTDemucs for multi-stems. Audition, rebalance and export right here.</p>
+<button type="button" class="glass" style="position: relative; width: 100%; display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 34px 20px; border-radius: 28px">
+<span class="rim" aria-hidden="true"></span>
+<span style="width: 56px; height: 56px; border-radius: 50%; display: grid; place-items: center; background: rgba(255,255,255,.10); box-shadow: inset 1px 1px 0 -.5px rgba(255,255,255,.55), inset -1px -1px 0 -.5px rgba(255,255,255,.15), 0 6px 18px rgba(0,0,0,.6), 0 0 20px -8px rgba(255,255,255,.3)"><svg aria-hidden="true" width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="#f2f2f3" stroke-width="1.8" stroke-linecap="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></span>
+<span style="font-size: 16px; font-weight: 600">Drop an audio file anywhere</span>
+<span style="font-size: 13px; color: #8e8e96">or click to browse · processed locally on your GPU</span>
+</button>
+<div style="display: flex; flex-wrap: wrap; justify-content: center; gap: 18px; font-size: 12px; color: #8e8e96"><span><kbd>Space</kbd> Play / Pause</span><span><kbd>O</kbd> A/B with original</span><span><kbd>1</kbd>–<kbd>6</kbd> Solo stem</span><span><kbd>R</kbd> Reset faders</span></div>
+</div>
+</div>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() { return {}; }
+}
+</script>
+</body>
+</html>

@@ -1,0 +1,1605 @@
+// UTWO UVR Studio — UI Controller, i18n, Wavesurfer-style Canvas & Sample-Accurate Web Audio Stem Mixer
+
+const { invoke } = window.__TAURI__.core;
+const { listen } = window.__TAURI__.event;
+const dialog = window.__TAURI__.dialog;
+
+const STEM_COLORS = {
+  Vocals: "#8bc8f5",
+  Instrumental: "#7ce0a3",
+  Drums: "#ff8a80",
+  Bass: "#ffd257",
+  Guitar: "#f66bb0",
+  Piano: "#c084fc",
+  Other: "#b4b4bb",
+};
+
+const SIMPLE_PRESET_MAP = {
+  vocal_inst: {
+    best: "vocal_bs_roformer",
+    fast: "vocal_fast_onnx",
+  },
+  stems: {
+    best: "stems_6_bs_roformer_sw",
+    fast: "stems_6_htdemucs",
+  },
+};
+
+const RECOMMENDED_IDS = new Set(["vocal_bs_roformer", "stems_6_bs_roformer_sw"]);
+const WAVE_PAD_X = 16;
+const WAVE_PAD_Y = 10;
+
+// =====================================================================
+// i18n (Thai default, offline strings.json)
+// =====================================================================
+let STRINGS = {};
+let LANG = localStorage.getItem("uvr.lang") || "th";
+if (LANG !== "th" && LANG !== "en") LANG = "th";
+
+function t(key, vars = {}) {
+  const raw = STRINGS[LANG]?.[key] ?? STRINGS.en?.[key] ?? key;
+  return String(raw).replace(/\{(\w+)\}/g, (_, k) => (vars[k] !== undefined && vars[k] !== null ? String(vars[k]) : ""));
+}
+
+function applyI18n(root = document) {
+  document.documentElement.lang = LANG;
+  root.querySelectorAll("[data-i18n]").forEach((node) => {
+    node.textContent = t(node.dataset.i18n);
+  });
+  root.querySelectorAll("[data-i18n-title]").forEach((node) => {
+    node.title = t(node.dataset.i18nTitle);
+  });
+  root.querySelectorAll("[data-i18n-aria]").forEach((node) => {
+    node.setAttribute("aria-label", t(node.dataset.i18nAria));
+  });
+}
+
+async function loadStrings() {
+  try {
+    const resp = await fetch("strings.json");
+    STRINGS = await resp.json();
+  } catch {
+    STRINGS = { th: {}, en: {} };
+  }
+  applyI18n();
+  syncLangButtons();
+}
+
+// =====================================================================
+// Application State
+// =====================================================================
+const state = {
+  system: null,
+  presets: [],
+  activeCategory: localStorage.getItem("uvr.mode") === "stems" ? "stems" : "vocal_inst",
+  quality: localStorage.getItem("uvr.quality") === "fast" ? "fast" : "best",
+  customPresetId: localStorage.getItem("uvr.customPreset") || null,
+  selectedModel: "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
+  outputFormat: ["WAV", "FLAC", "MP3"].includes(localStorage.getItem("uvr.format"))
+    ? localStorage.getItem("uvr.format")
+    : "WAV",
+  inputFile: null, // AudioInfo
+  isSeparating: false,
+  hasSeparated: false,
+  lastStemCount: 0,
+  jobOutputDir: null,
+  defaultOutputDir: null,
+  _warmedOnce: false,
+
+  // Dialog & popover UI state
+  menuOpen: false,
+  dialogOpen: false,
+  dialogCategory: "vocal_inst",
+  pendingPresetId: null,
+
+  // Hover preview state (synchronized across all lanes)
+  hoverFrac: null,
+  hoverLaneIdx: -1,
+  waveRafPending: false,
+
+  // Mixer audio state (preserved)
+  audioCtx: null,
+  masterGainNode: null,
+  masterGain: 1.0,
+  playbackRate: 1.0,
+  duration: 0,
+  offsetSec: 0,
+  startedAtCtx: 0,
+  isPlaying: false,
+  compareOriginal: false,
+  originalBuffer: null,
+  originalSource: null,
+  originalGainNode: null,
+  stems: [],
+  rafId: null,
+};
+
+// =====================================================================
+// DOM References (all legacy IDs preserved)
+// =====================================================================
+const el = {
+  pillGpu: document.getElementById("pill-gpu"),
+  gpuLabel: document.getElementById("gpu-label"),
+  pillOnnx: document.getElementById("pill-onnx"),
+  onnxLabel: document.getElementById("onnx-label"),
+  btnUnloadVram: document.getElementById("btn-unload-vram"),
+  btnOpenOutput: document.getElementById("btn-open-output"),
+  btnMore: document.getElementById("btn-more"),
+  moreMenu: document.getElementById("more-menu"),
+  btnMenuPickModel: document.getElementById("btn-menu-pick-model"),
+  langSelector: document.getElementById("lang-selector"),
+
+  step1Title: document.getElementById("step1-title"),
+  btnBrowse: document.getElementById("btn-browse"),
+  dropzone: document.getElementById("dropzone"),
+  dropEmpty: document.getElementById("drop-empty"),
+  dropLoaded: document.getElementById("drop-loaded"),
+  fileName: document.getElementById("file-name"),
+  fileMeta: document.getElementById("file-meta"),
+
+  step2Card: document.getElementById("step2-card"),
+  step2Title: document.getElementById("step2-title"),
+  step2LockedMsg: document.getElementById("step2-locked-msg"),
+  step2BusyMsg: document.getElementById("step2-busy-msg"),
+  step2Controls: document.getElementById("step2-controls"),
+  qualitySelector: document.getElementById("quality-selector"),
+  customModelBox: document.getElementById("custom-model-box"),
+  customModelName: document.getElementById("custom-model-name"),
+  btnCustomChange: document.getElementById("btn-custom-change"),
+  btnCustomReset: document.getElementById("btn-custom-reset"),
+  simpleModelRow: document.getElementById("simple-model-row"),
+  simpleModelLine: document.getElementById("simple-model-line"),
+  btnOpenModels: document.getElementById("btn-open-models"),
+
+  step3Head: document.getElementById("step3-head"),
+  step3Title: document.getElementById("step3-title"),
+  step3FormatWrap: document.getElementById("step3-format-wrap"),
+  formatHint: document.getElementById("format-hint"),
+  btnSeparate: document.getElementById("btn-separate"),
+  btnSeparateText: document.getElementById("btn-separate-text"),
+  step3DoneLine: document.getElementById("step3-done-line"),
+  step3DoneText: document.getElementById("step3-done-text"),
+  progressBox: document.getElementById("progress-box"),
+  progressStage: document.getElementById("progress-stage"),
+  progressPct: document.getElementById("progress-pct"),
+  progressFill: document.getElementById("progress-fill"),
+  progressMsg: document.getElementById("progress-msg"),
+
+  transportBar: document.getElementById("transport-bar"),
+  transportRight: document.getElementById("transport-right"),
+  transportLockedNote: document.getElementById("transport-locked-note"),
+  btnPlay: document.getElementById("btn-play"),
+  iconPlay: document.getElementById("icon-play"),
+  iconPause: document.getElementById("icon-pause"),
+  btnStop: document.getElementById("btn-stop"),
+  btnAb: document.getElementById("btn-ab"),
+  timeCurrent: document.getElementById("time-current"),
+  timeTotal: document.getElementById("time-total"),
+  speedSlider: document.getElementById("speed-slider"),
+  speedVal: document.getElementById("speed-val"),
+  masterSlider: document.getElementById("master-slider"),
+  masterVal: document.getElementById("master-val"),
+  btnExportMix: document.getElementById("btn-export-mix"),
+
+  mixerEmpty: document.getElementById("mixer-empty"),
+  emptyDropBtn: document.getElementById("empty-drop-btn"),
+  processingStage: document.getElementById("processing-stage"),
+  skeletonLanes: document.getElementById("skeleton-lanes"),
+  processingCard: document.getElementById("processing-card"),
+  procPct: document.getElementById("proc-pct"),
+  procTitle: document.getElementById("proc-title"),
+
+  mixerWorkspace: document.getElementById("mixer-workspace"),
+  mixSummary: document.getElementById("mix-summary"),
+  origBadge: document.getElementById("orig-badge"),
+  btnResetMix: document.getElementById("btn-reset-mix"),
+  btnOpenJobDir: document.getElementById("btn-open-job-dir"),
+  stemLanes: document.getElementById("stem-lanes"),
+
+  modelDialog: document.getElementById("model-dialog"),
+  btnCloseModels: document.getElementById("btn-close-models"),
+  dialogCategorySeg: document.getElementById("dialog-category-seg"),
+  presetList: document.getElementById("preset-list"),
+  btnDialogReset: document.getElementById("btn-dialog-reset"),
+  btnDialogApply: document.getElementById("btn-dialog-apply"),
+
+  dragOverlay: document.getElementById("drag-overlay"),
+  toastRoot: document.getElementById("toast-root"),
+};
+
+// =====================================================================
+// Formatting & Helpers
+// =====================================================================
+function toast(msg, kind = "info") {
+  const div = document.createElement("div");
+  div.className = `toast ${kind === "ok" ? "toast-ok" : kind === "err" ? "toast-err" : ""}`;
+  div.textContent = msg;
+  el.toastRoot.appendChild(div);
+  setTimeout(() => div.remove(), 4200);
+}
+
+function fmtTime(sec) {
+  if (!Number.isFinite(sec) || sec < 0) sec = 0;
+  const m = Math.floor(sec / 60);
+  const s = sec % 60;
+  return `${String(m).padStart(2, "0")}:${s < 10 ? "0" : ""}${s.toFixed(1)}`;
+}
+
+function fmtShortDur(sec) {
+  if (!Number.isFinite(sec) || sec < 0) return "0:00";
+  const total = Math.round(sec);
+  const m = Math.floor(total / 60);
+  const s = total % 60;
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+function fmtPct(gain) {
+  return `${Math.round(gain * 100)}%`;
+}
+
+function fmtDb(gain) {
+  if (gain <= 0.001) return "-∞ dB";
+  const db = 20 * Math.log10(gain);
+  return `${db >= 0 ? "+" : ""}${db.toFixed(1)} dB`;
+}
+
+function stemStreamUrl(filePath) {
+  return `http://stem.localhost/audio?path=${encodeURIComponent(filePath)}`;
+}
+
+function getPresetById(id) {
+  return state.presets.find((p) => p.id === id) || null;
+}
+
+function getPresetName(preset) {
+  if (!preset) return "—";
+  const key = `preset.${preset.id}.name`;
+  const val = t(key);
+  return val === key ? preset.name : val;
+}
+
+function getPresetTag(preset) {
+  if (!preset) return "";
+  const key = `preset.${preset.id}.tag`;
+  const val = t(key);
+  return val === key ? preset.badge || "" : val;
+}
+
+function getPresetDesc(preset) {
+  if (!preset) return "";
+  const key = `preset.${preset.id}.desc`;
+  const val = t(key);
+  return val === key ? preset.description || "" : val;
+}
+
+function resolveActivePreset() {
+  if (!state.presets.length) return null;
+
+  if (state.customPresetId) {
+    const custom = getPresetById(state.customPresetId);
+    if (custom) {
+      state.activeCategory = custom.category;
+      state.selectedModel = custom.model_filename;
+      return custom;
+    }
+    state.customPresetId = null;
+    localStorage.removeItem("uvr.customPreset");
+  }
+
+  const mappedId = SIMPLE_PRESET_MAP[state.activeCategory]?.[state.quality];
+  let preset = mappedId ? getPresetById(mappedId) : null;
+  if (!preset) {
+    const fallbackId = SIMPLE_PRESET_MAP[state.activeCategory]?.best;
+    preset = (fallbackId && getPresetById(fallbackId)) || state.presets.find((p) => p.category === state.activeCategory) || state.presets[0];
+  }
+  if (preset) {
+    state.selectedModel = preset.model_filename;
+  }
+  return preset;
+}
+
+// =====================================================================
+// System Status & UI Synchronization
+// =====================================================================
+function updateGpuStatusUI() {
+  el.pillGpu.classList.remove("pill-loading", "pill-err", "pill-ok", "pill-busy");
+  if (state.isSeparating) {
+    el.pillGpu.classList.add("pill-busy");
+    el.gpuLabel.textContent = t("status.gpu.busy");
+    return;
+  }
+  if (!state.system) {
+    el.pillGpu.classList.add("pill-loading");
+    el.gpuLabel.textContent = t("status.gpu.loading");
+    return;
+  }
+
+  const w = state.system.worker;
+  const onnx = state.system.onnx_cpp;
+  const gpuReady = w.backend === "cuda" || w.cuda_available || w.backend === "directml" || w.directml_available;
+
+  if (gpuReady) {
+    el.pillGpu.classList.add("pill-ok");
+    el.gpuLabel.textContent = t("status.gpu.ready");
+    const gb = w.vram_mb ? ` · ${(w.vram_mb / 1024).toFixed(0)}GB` : "";
+    el.pillGpu.title = `${w.gpu_name}${gb} (${(w.backend || "gpu").toUpperCase()})`;
+  } else {
+    el.pillGpu.classList.add("pill-loading");
+    el.gpuLabel.textContent = t("status.gpu.error");
+    el.pillGpu.title = w.gpu_name || "CPU";
+  }
+
+  const cudaText = w.cuda_available
+    ? `12.8 ${t("status.ok")}`
+    : w.directml_available
+    ? `DirectML ${t("status.ok")}`
+    : t("status.off");
+  const onnxText = onnx && onnx.linked ? t("status.ok") : t("status.off");
+
+  el.pillOnnx.classList.toggle("pill-ok", !!(onnx && onnx.linked));
+  el.onnxLabel.textContent = t("status.detail", { cuda: cudaText, onnx: onnxText });
+}
+
+async function initSystem() {
+  try {
+    const status = await invoke("get_system_status");
+    state.system = status;
+    state.defaultOutputDir = status.default_output_dir;
+    const w = status.worker;
+    state.presets = w.presets || [];
+
+    // On CPU-only PCs with no saved custom choice, default quality to fast (Kim Vocal 2 ONNX)
+    const hasGpu = w.backend === "cuda" || w.cuda_available || w.backend === "directml" || w.directml_available;
+    if (!hasGpu && !localStorage.getItem("uvr.quality") && !state.customPresetId) {
+      state.quality = "fast";
+    }
+
+    updateGpuStatusUI();
+    renderStep2UI();
+    if (state.dialogOpen) renderDialogPresets();
+    updateSidebarState();
+
+    // Silent background VRAM pre-warm on CUDA so first separation click starts at 0.0s
+    const activePreset = resolveActivePreset();
+    if ((w.backend === "cuda" || w.cuda_available) && !state._warmedOnce && activePreset && activePreset.downloaded) {
+      state._warmedOnce = true;
+      invoke("warmup_model", { modelFilename: activePreset.model_filename }).catch(() => {});
+    }
+  } catch (err) {
+    el.pillGpu.classList.remove("pill-loading", "pill-ok", "pill-busy");
+    el.pillGpu.classList.add("pill-err");
+    el.gpuLabel.textContent = t("status.gpu.error");
+    toast(t("toast.error", { msg: err }), "err");
+  }
+}
+
+function renderFileMeta() {
+  if (!state.inputFile) return;
+  const info = state.inputFile;
+  const ext = (info.filename.split(".").pop() || "AUDIO").toUpperCase();
+  const chLabel = info.channels === 1 ? t("channels.mono") : t("channels.stereo");
+  el.fileName.textContent = info.filename;
+  el.fileMeta.textContent = t("step1.meta", {
+    duration: fmtShortDur(info.duration_sec),
+    format: ext,
+    channels: chLabel,
+  });
+}
+
+function renderStep2UI() {
+  const active = resolveActivePreset();
+
+  // Mode choice cards
+  document.querySelectorAll(".mode-choice").forEach((btn) => {
+    const m = btn.dataset.mode;
+    const hasCategory = !state.presets.length || state.presets.some((p) => p.category === m);
+    btn.classList.toggle("hidden", !hasCategory);
+    btn.setAttribute("aria-pressed", String(state.activeCategory === m));
+  });
+
+  // Quality buttons (only show if corresponding preset exists in worker)
+  el.qualitySelector.querySelectorAll("button[data-quality]").forEach((btn) => {
+    const q = btn.dataset.quality;
+    const mappedId = SIMPLE_PRESET_MAP[state.activeCategory]?.[q];
+    const available = !state.presets.length || !mappedId || !!getPresetById(mappedId);
+    btn.classList.toggle("hidden", !available);
+    const pressed = !state.customPresetId && state.quality === q;
+    btn.setAttribute("aria-pressed", String(pressed));
+    btn.classList.toggle("active", pressed);
+  });
+
+  if (state.customPresetId && active) {
+    el.customModelBox.classList.remove("hidden");
+    el.simpleModelRow.classList.add("hidden");
+    el.customModelName.textContent = getPresetName(active);
+  } else {
+    el.customModelBox.classList.add("hidden");
+    el.simpleModelRow.classList.remove("hidden");
+    if (active) {
+      el.simpleModelLine.textContent = t("model.line", {
+        model: getPresetName(active),
+        state: active.downloaded ? t("model.cached") : t("model.download"),
+      });
+    } else {
+      el.simpleModelLine.textContent = "—";
+    }
+  }
+}
+
+function renderFormatUI() {
+  document.querySelectorAll("#format-selector .seg-btn").forEach((btn) => {
+    const active = btn.dataset.format === state.outputFormat;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-pressed", String(active));
+  });
+  el.formatHint.textContent = t(`fmt.${state.outputFormat}`);
+}
+
+function updateSidebarState() {
+  const hasFile = !!state.inputFile;
+  const busy = state.isSeparating;
+  const active = resolveActivePreset();
+
+  // Step 1
+  el.step1Title.textContent = hasFile ? t("step1.titleLoaded") : t("step1.title");
+  el.btnBrowse.classList.toggle("hidden", !hasFile || busy);
+  el.dropEmpty.classList.toggle("hidden", hasFile);
+  el.dropLoaded.classList.toggle("hidden", !hasFile);
+  el.dropzone.classList.toggle("is-locked", busy);
+
+  // Step 2 locking
+  const lockStep2 = !hasFile || busy;
+  el.step2Card.classList.toggle("is-locked", lockStep2);
+  el.step2LockedMsg.classList.toggle("hidden", hasFile || busy);
+  el.step2BusyMsg.classList.toggle("hidden", !busy);
+  el.step2Controls.classList.toggle("hidden", !hasFile || busy);
+
+  if (busy && active) {
+    el.step2Title.textContent =
+      state.activeCategory === "stems" ? t("mode.stems.title") : t("mode.vi.title");
+    const qLabel = state.customPresetId
+      ? getPresetName(active)
+      : state.quality === "fast"
+      ? t("quality.fast")
+      : t("quality.best");
+    el.step2BusyMsg.textContent = `${t("tracks", { n: active.stems.length })} · ${qLabel}`;
+  } else {
+    el.step2Title.textContent = t("step2.title");
+  }
+
+  // Step 3
+  el.step3Head.classList.toggle("step-dim", !hasFile);
+  el.step3Title.textContent = busy ? t("action.separating") : t("step3.title");
+  el.step3FormatWrap.classList.toggle("hidden", !hasFile || busy);
+  el.btnSeparate.classList.toggle("hidden", busy);
+  el.btnSeparate.disabled = !hasFile || !state.system || busy;
+  el.btnSeparateText.textContent = state.hasSeparated ? t("action.separateAgain") : t("action.separate");
+  el.step3DoneLine.classList.toggle("hidden", busy || !state.hasSeparated);
+  if (state.hasSeparated) {
+    el.step3DoneText.textContent = t("action.done", { n: state.lastStemCount });
+  }
+  el.progressBox.classList.toggle("hidden", !busy);
+  el.progressPct.classList.toggle("hidden", !busy);
+
+  // Transport bar & right stage visibility
+  const showTransport = busy || state.stems.length > 0;
+  el.transportBar.classList.toggle("hidden", !showTransport);
+  el.transportBar.classList.toggle("is-processing", busy);
+  el.transportRight.classList.toggle("hidden", busy);
+  el.btnAb.classList.toggle("hidden", busy);
+  el.btnStop.classList.toggle("hidden", busy);
+  el.transportLockedNote.classList.toggle("hidden", !busy);
+
+  el.mixerEmpty.classList.toggle("hidden", busy || state.stems.length > 0);
+  el.processingStage.classList.toggle("hidden", !busy);
+  el.mixerWorkspace.classList.toggle("hidden", busy || state.stems.length === 0);
+
+  if (!busy && state.stems.length > 0) {
+    for (const stem of state.stems) {
+      stem.cachedPath = null;
+    }
+    scheduleWaveDraw();
+  }
+
+  updateGpuStatusUI();
+}
+
+function renderSkeletonLanes(preset) {
+  const stems = preset?.stems?.length ? preset.stems : ["Vocals", "Instrumental"];
+  const h = stems.length > 4 ? "90px" : stems.length > 2 ? "128px" : "150px";
+  el.skeletonLanes.innerHTML = "";
+  stems.forEach((stemName, i) => {
+    const color = STEM_COLORS[stemName] || "#b4b4bb";
+    const row = document.createElement("div");
+    row.className = "glite skeleton-lane";
+    row.style.height = h;
+    row.innerHTML = `
+      <div class="skeleton-lane-left">
+        <span class="skeleton-dot" style="background: ${color}"></span>
+        <span class="skeleton-name">${t(`stem.${stemName}`)}</span>
+      </div>
+      <div class="skeleton-lane-right">
+        <div class="shim skeleton-bar" style="animation-delay: -${(i * 0.18).toFixed(2)}s"></div>
+      </div>
+    `;
+    el.skeletonLanes.appendChild(row);
+  });
+}
+
+// =====================================================================
+// Custom Model Dialog (5.6.1)
+// =====================================================================
+function openModelDialog() {
+  const active = resolveActivePreset();
+  state.dialogCategory = active ? active.category : state.activeCategory;
+  state.pendingPresetId = active ? active.id : null;
+  state.dialogOpen = true;
+  closeMoreMenu();
+  el.modelDialog.classList.remove("hidden");
+  renderDialogPresets();
+}
+
+function closeModelDialog() {
+  state.dialogOpen = false;
+  el.modelDialog.classList.add("hidden");
+}
+
+function renderDialogPresets() {
+  el.dialogCategorySeg.querySelectorAll("button[data-category]").forEach((btn) => {
+    const active = btn.dataset.category === state.dialogCategory;
+    btn.setAttribute("aria-pressed", String(active));
+    btn.classList.toggle("active", active);
+  });
+
+  const list = state.presets.filter((p) => p.category === state.dialogCategory);
+  el.presetList.innerHTML = "";
+
+  for (const p of list) {
+    const selected = state.pendingPresetId === p.id;
+    const isRec = RECOMMENDED_IDS.has(p.id);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `choice preset-card${selected ? " selected" : ""}`;
+    btn.setAttribute("aria-pressed", String(selected));
+    btn.innerHTML = `
+      <span class="radio" aria-hidden="true"></span>
+      <span class="choice-copy">
+        <span class="preset-top">
+          <span class="preset-name">${getPresetName(p)}</span>
+          <span class="preset-badge${isRec ? " badge-rec" : ""}">${getPresetTag(p)}</span>
+        </span>
+        <span class="preset-desc">${getPresetDesc(p)}</span>
+        <span class="preset-foot${p.downloaded ? " tag-cached" : ""}">
+          ${t("tracks", { n: p.stems.length })} · ${p.downloaded ? t("model.cached") : t("model.download")}
+        </span>
+      </span>
+    `;
+    btn.addEventListener("click", () => {
+      state.pendingPresetId = p.id;
+      renderDialogPresets();
+    });
+    el.presetList.appendChild(btn);
+  }
+}
+
+function applyDialogSelection() {
+  const p = getPresetById(state.pendingPresetId);
+  if (!p) {
+    closeModelDialog();
+    return;
+  }
+  state.activeCategory = p.category;
+  localStorage.setItem("uvr.mode", p.category);
+
+  const recBest = SIMPLE_PRESET_MAP[p.category]?.best;
+  const recFast = SIMPLE_PRESET_MAP[p.category]?.fast;
+
+  if (p.id === recBest) {
+    state.quality = "best";
+    state.customPresetId = null;
+    localStorage.setItem("uvr.quality", "best");
+    localStorage.removeItem("uvr.customPreset");
+  } else if (p.id === recFast) {
+    state.quality = "fast";
+    state.customPresetId = null;
+    localStorage.setItem("uvr.quality", "fast");
+    localStorage.removeItem("uvr.customPreset");
+  } else {
+    state.customPresetId = p.id;
+    localStorage.setItem("uvr.customPreset", p.id);
+  }
+
+  state.selectedModel = p.model_filename;
+  closeModelDialog();
+  renderStep2UI();
+  updateSidebarState();
+}
+
+function resetDialogToRecommended() {
+  state.customPresetId = null;
+  state.quality = "best";
+  localStorage.setItem("uvr.quality", "best");
+  localStorage.removeItem("uvr.customPreset");
+  closeModelDialog();
+  renderStep2UI();
+  updateSidebarState();
+}
+
+// =====================================================================
+// More Menu Popover
+// =====================================================================
+function toggleMoreMenu() {
+  state.menuOpen = !state.menuOpen;
+  el.moreMenu.classList.toggle("hidden", !state.menuOpen);
+  el.btnMore.setAttribute("aria-expanded", String(state.menuOpen));
+}
+
+function closeMoreMenu() {
+  if (!state.menuOpen) return;
+  state.menuOpen = false;
+  el.moreMenu.classList.add("hidden");
+  el.btnMore.setAttribute("aria-expanded", "false");
+}
+
+// =====================================================================
+// File Loading & Separation Pipeline (Tauri invoke preserved)
+// =====================================================================
+async function selectAudioPath(filePath) {
+  if (!filePath || state.isSeparating) return;
+  try {
+    const info = await invoke("probe_audio_file", { path: filePath });
+    state.inputFile = info;
+    renderFileMeta();
+    el.timeTotal.textContent = fmtTime(info.duration_sec);
+    renderStep2UI();
+    updateSidebarState();
+    toast(t("toast.loaded"), "ok");
+  } catch (err) {
+    toast(t("toast.error", { msg: err }), "err");
+  }
+}
+
+async function openFileDialog() {
+  if (state.isSeparating) return;
+  const selected = await dialog.open({
+    multiple: false,
+    filters: [
+      { name: "Audio Files", extensions: ["wav", "flac", "mp3", "m4a", "ogg", "aac", "aiff"] },
+    ],
+  });
+  if (typeof selected === "string") {
+    await selectAudioPath(selected);
+  }
+}
+
+function formatFriendlyProgress(stage, percent, rawMessage) {
+  const pct = typeof percent === "number" ? Math.max(0, Math.min(100, Math.round(percent))) : null;
+  if (stage === "downloading") {
+    return t("progress.download", { pct: pct ?? 0 });
+  }
+  const chunkMatch = rawMessage && rawMessage.match(/(\d+)\s*\/\s*(\d+)/);
+  if (stage === "separating" && chunkMatch) {
+    return t("progress.chunk", { i: chunkMatch[1], n: chunkMatch[2] });
+  }
+  if (stage === "loading") return t("status.gpu.loading");
+  if (stage === "saving" || stage === "done") return t("action.separating");
+  return t("action.separating");
+}
+
+function setProgressUI(pct, friendlyText, rawTitle = "") {
+  const clamped = Math.max(0, Math.min(100, Math.round(pct)));
+  el.progressPct.textContent = `${clamped}%`;
+  el.procPct.textContent = `${clamped}%`;
+  el.progressFill.style.width = `${clamped}%`;
+  if (friendlyText) {
+    el.progressMsg.textContent = friendlyText;
+    el.progressMsg.title = rawTitle || friendlyText;
+  }
+}
+
+async function runSeparation() {
+  if (!state.inputFile || state.isSeparating) return;
+  const activePreset = resolveActivePreset();
+  const stemCount = activePreset?.stems?.length || 2;
+
+  stopPlayback();
+  state.isSeparating = true;
+  renderSkeletonLanes(activePreset);
+  el.procTitle.textContent = t("progress.card.title", { n: stemCount });
+  el.timeCurrent.textContent = fmtTime(0);
+  el.timeTotal.textContent = fmtTime(state.inputFile.duration_sec);
+  setProgressUI(5, t("status.gpu.loading"));
+  updateSidebarState();
+
+  try {
+    const res = await invoke("separate_track", {
+      req: {
+        input_path: state.inputFile.path,
+        model_filename: state.selectedModel,
+        output_format: state.outputFormat,
+        output_dir: null,
+        single_stem: null,
+      },
+    });
+
+    state.jobOutputDir = res.output_dir;
+    setProgressUI(96, t("action.separating"));
+
+    await loadStemsIntoMixer(res);
+
+    state.hasSeparated = true;
+    state.lastStemCount = res.stems.length;
+    setProgressUI(100, t("action.done", { n: res.stems.length }));
+    toast(t("toast.separated"), "ok");
+
+    // Refresh cached model status
+    initSystem();
+  } catch (err) {
+    toast(t("toast.error", { msg: err }), "err");
+  } finally {
+    state.isSeparating = false;
+    updateSidebarState();
+  }
+}
+
+// =====================================================================
+// Web Audio Multi-Track Stem Mixer (Core Audio Logic Preserved)
+// =====================================================================
+function ensureAudioContext() {
+  if (!state.audioCtx) {
+    state.audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    state.masterGainNode = state.audioCtx.createGain();
+    state.masterGainNode.gain.value = state.masterGain;
+    state.masterGainNode.connect(state.audioCtx.destination);
+  }
+  return state.audioCtx;
+}
+
+async function decodeUrlToBuffer(url) {
+  const ctx = ensureAudioContext();
+  const resp = await fetch(url);
+  if (!resp.ok) throw new Error(`HTTP ${resp.status} loading audio`);
+  const arr = await resp.arrayBuffer();
+  return await ctx.decodeAudioData(arr);
+}
+
+async function loadStemsIntoMixer(jobResult) {
+  stopPlayback();
+  const ctx = ensureAudioContext();
+
+  const loaded = await Promise.all(
+    jobResult.stems.map(async (s) => {
+      const [wave, buffer] = await Promise.all([
+        invoke("compute_waveform", { path: s.path, bins: 720 }),
+        decodeUrlToBuffer(stemStreamUrl(s.path)),
+      ]);
+      const gainNode = ctx.createGain();
+      gainNode.gain.value = 1.0;
+      gainNode.connect(state.masterGainNode);
+
+      return {
+        name: s.name,
+        path: s.path,
+        filename: s.filename,
+        color: STEM_COLORS[s.name] || "#b4b4bb",
+        peaks: wave.peaks,
+        rms: wave.rms,
+        buffer,
+        gain: 1.0,
+        muted: false,
+        solo: false,
+        gainNode,
+        sourceNode: null,
+        canvas: null,
+        cachedPath: null,
+        cachedW: 0,
+        cachedH: 0,
+        cachedGain: -1,
+      };
+    })
+  );
+
+  // Load original in background for A/B compare
+  state.originalBuffer = null;
+  if (state.inputFile) {
+    decodeUrlToBuffer(stemStreamUrl(state.inputFile.path))
+      .then((buf) => {
+        state.originalBuffer = buf;
+      })
+      .catch(() => {});
+  }
+
+  state.stems = loaded;
+  state.duration = Math.max(...loaded.map((s) => s.buffer.duration), 0);
+  state.offsetSec = 0;
+  state.compareOriginal = false;
+  state.hoverFrac = null;
+  state.hoverLaneIdx = -1;
+
+  el.timeCurrent.textContent = fmtTime(0);
+  el.timeTotal.textContent = fmtTime(state.duration);
+  updateMixSummary();
+  updateAbButton();
+
+  el.btnPlay.disabled = false;
+  el.btnStop.disabled = false;
+  el.speedSlider.disabled = false;
+  el.masterSlider.disabled = false;
+  el.btnExportMix.disabled = false;
+
+  renderStemLanes();
+  applyStemGains();
+}
+
+function updateMixSummary() {
+  if (!state.stems.length) return;
+  el.mixSummary.textContent = t("mix.count", { n: state.stems.length });
+  el.origBadge.classList.toggle("hidden", !state.compareOriginal);
+}
+
+function renderStemLanes() {
+  el.stemLanes.innerHTML = "";
+  const count = state.stems.length;
+  const laneH = count > 4 ? "90px" : count > 2 ? "128px" : "150px";
+
+  for (let i = 0; i < count; i++) {
+    const stem = state.stems[i];
+    const displayName = t(`stem.${stem.name}`);
+    const lane = document.createElement("div");
+    lane.className = "stem-lane glite";
+    lane.style.setProperty("--stem-color", stem.color);
+    lane.style.setProperty("--lane-h", laneH);
+
+    lane.innerHTML = `
+      <div class="stem-controls">
+        <div class="stem-head">
+          <span class="stem-dot" aria-hidden="true"></span>
+          <span class="stem-name">${displayName}</span>
+          <button class="stem-reveal" type="button" tabindex="-1"></button>
+          <button class="btn-ms btn-mute tg" type="button" aria-pressed="${stem.muted}" title="${t("lane.mute.title")}">${t("lane.mute")}</button>
+          <button class="btn-ms btn-solo tg" type="button" aria-pressed="${stem.solo}" title="${t("lane.solo.title", { key: i + 1 })}">${t("lane.solo")}</button>
+        </div>
+        <label class="stem-buttons">
+          <span class="sr-only">${t("lane.volume", { name: displayName })}</span>
+          <input class="stem-gain-slider" type="range" min="0" max="1.5" step="0.01" value="${stem.gain}" title="${fmtDb(stem.gain)}" />
+          <span class="stem-db" title="${fmtDb(stem.gain)}">${fmtPct(stem.gain)}</span>
+        </label>
+      </div>
+      <div class="stem-wave-wrap">
+        <canvas class="stem-canvas"></canvas>
+        <i class="wave-hover-line hidden" aria-hidden="true"></i>
+        <span class="glass wave-hover-label hidden" aria-hidden="true"></span>
+      </div>
+    `;
+
+    const btnMute = lane.querySelector(".btn-mute");
+    const btnSolo = lane.querySelector(".btn-solo");
+    const slider = lane.querySelector(".stem-gain-slider");
+    const dbLabel = lane.querySelector(".stem-db");
+    const btnReveal = lane.querySelector(".stem-reveal");
+    const waveWrap = lane.querySelector(".stem-wave-wrap");
+    const canvas = lane.querySelector(".stem-canvas");
+    const hoverLine = lane.querySelector(".wave-hover-line");
+    const hoverLabel = lane.querySelector(".wave-hover-label");
+
+    stem.laneEl = lane;
+    stem.btnMute = btnMute;
+    stem.btnSolo = btnSolo;
+    stem.sliderEl = slider;
+    stem.dbEl = dbLabel;
+    stem.canvas = canvas;
+    stem.hoverLineEl = hoverLine;
+    stem.hoverLabelEl = hoverLabel;
+    stem.cachedPath = null;
+
+    btnMute.addEventListener("click", () => {
+      stem.muted = !stem.muted;
+      if (stem.muted) stem.solo = false;
+      applyStemGains();
+      scheduleWaveDraw();
+    });
+
+    btnSolo.addEventListener("click", () => {
+      stem.solo = !stem.solo;
+      if (stem.solo) stem.muted = false;
+      applyStemGains();
+      scheduleWaveDraw();
+    });
+
+    slider.addEventListener("input", () => {
+      stem.gain = parseFloat(slider.value);
+      dbLabel.textContent = fmtPct(stem.gain);
+      dbLabel.title = fmtDb(stem.gain);
+      slider.title = fmtDb(stem.gain);
+      stem.cachedPath = null; // rebuild cached waveform envelope for new gain
+      applyStemGains();
+      scheduleWaveDraw();
+    });
+
+    slider.addEventListener("dblclick", () => {
+      stem.gain = 1.0;
+      slider.value = "1.0";
+      dbLabel.textContent = fmtPct(1.0);
+      dbLabel.title = fmtDb(1.0);
+      slider.title = fmtDb(1.0);
+      stem.cachedPath = null;
+      applyStemGains();
+      scheduleWaveDraw();
+    });
+
+    btnReveal.addEventListener("click", () => {
+      invoke("open_in_explorer", { path: stem.path });
+    });
+
+    // Hover preview + click seek (5.2.1)
+    waveWrap.addEventListener("mousemove", (ev) => {
+      if (!state.duration) return;
+      const rect = waveWrap.getBoundingClientRect();
+      const innerW = Math.max(1, rect.width - 2 * WAVE_PAD_X);
+      const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left - WAVE_PAD_X) / innerW));
+      state.hoverFrac = frac;
+      state.hoverLaneIdx = i;
+      scheduleWaveDraw();
+    });
+
+    waveWrap.addEventListener("mouseleave", () => {
+      if (state.hoverLaneIdx === i) {
+        state.hoverFrac = null;
+        state.hoverLaneIdx = -1;
+        scheduleWaveDraw();
+      }
+    });
+
+    waveWrap.addEventListener("click", (ev) => {
+      if (!state.duration) return;
+      const rect = waveWrap.getBoundingClientRect();
+      const innerW = Math.max(1, rect.width - 2 * WAVE_PAD_X);
+      const frac = Math.max(0, Math.min(1, (ev.clientX - rect.left - WAVE_PAD_X) / innerW));
+      seekTo(frac * state.duration);
+    });
+
+    el.stemLanes.appendChild(lane);
+  }
+
+  scheduleWaveDraw();
+}
+
+function getEffectiveStemMuted(stem) {
+  const anySolo = state.stems.some((s) => s.solo);
+  if (anySolo) return !stem.solo;
+  return stem.muted;
+}
+
+function applyStemGains() {
+  const ctx = state.audioCtx;
+  const now = ctx ? ctx.currentTime : 0;
+
+  for (const stem of state.stems) {
+    const effectivelyMuted = getEffectiveStemMuted(stem);
+    const targetGain = state.compareOriginal || effectivelyMuted ? 0.0 : stem.gain;
+    if (stem.gainNode) {
+      stem.gainNode.gain.setTargetAtTime(targetGain, now, 0.012);
+    }
+    if (stem.laneEl) {
+      stem.laneEl.classList.toggle("muted-lane", effectivelyMuted && !state.compareOriginal);
+      stem.laneEl.classList.toggle("solo-lane", stem.solo);
+      stem.btnMute.classList.toggle("active-mute", stem.muted);
+      stem.btnMute.setAttribute("aria-pressed", String(stem.muted));
+      stem.btnSolo.classList.toggle("active-solo", stem.solo);
+      stem.btnSolo.setAttribute("aria-pressed", String(stem.solo));
+    }
+  }
+
+  if (state.originalGainNode && ctx) {
+    state.originalGainNode.gain.setTargetAtTime(state.compareOriginal ? 1.0 : 0.0, now, 0.012);
+  }
+}
+
+function getCurrentTimeSec() {
+  if (!state.isPlaying || !state.audioCtx) return state.offsetSec;
+  const elapsed = (state.audioCtx.currentTime - state.startedAtCtx) * state.playbackRate;
+  return Math.min(state.duration, state.offsetSec + elapsed);
+}
+
+function startPlayback() {
+  if (!state.stems.length) return;
+  const ctx = ensureAudioContext();
+  if (ctx.state === "suspended") ctx.resume();
+
+  stopSourcesOnly();
+  if (state.offsetSec >= state.duration - 0.05) {
+    state.offsetSec = 0;
+  }
+
+  const startAt = ctx.currentTime + 0.02;
+  state.startedAtCtx = startAt;
+
+  for (const stem of state.stems) {
+    const src = ctx.createBufferSource();
+    src.buffer = stem.buffer;
+    src.playbackRate.value = state.playbackRate;
+    src.connect(stem.gainNode);
+    src.start(startAt, state.offsetSec);
+    stem.sourceNode = src;
+  }
+
+  if (state.originalBuffer) {
+    if (!state.originalGainNode) {
+      state.originalGainNode = ctx.createGain();
+      state.originalGainNode.connect(state.masterGainNode);
+    }
+    const origSrc = ctx.createBufferSource();
+    origSrc.buffer = state.originalBuffer;
+    origSrc.playbackRate.value = state.playbackRate;
+    origSrc.connect(state.originalGainNode);
+    origSrc.start(startAt, state.offsetSec);
+    state.originalSource = origSrc;
+  }
+
+  state.isPlaying = true;
+  applyStemGains();
+  updatePlayIcon();
+  tickLoop();
+}
+
+function stopSourcesOnly() {
+  for (const stem of state.stems) {
+    if (stem.sourceNode) {
+      try {
+        stem.sourceNode.stop();
+        stem.sourceNode.disconnect();
+      } catch {}
+      stem.sourceNode = null;
+    }
+  }
+  if (state.originalSource) {
+    try {
+      state.originalSource.stop();
+      state.originalSource.disconnect();
+    } catch {}
+    state.originalSource = null;
+  }
+}
+
+function pausePlayback() {
+  if (!state.isPlaying) return;
+  state.offsetSec = getCurrentTimeSec();
+  stopSourcesOnly();
+  state.isPlaying = false;
+  if (state.rafId) cancelAnimationFrame(state.rafId);
+  updatePlayIcon();
+  scheduleWaveDraw();
+}
+
+function stopPlayback() {
+  stopSourcesOnly();
+  state.isPlaying = false;
+  state.offsetSec = 0;
+  if (state.rafId) cancelAnimationFrame(state.rafId);
+  el.timeCurrent.textContent = fmtTime(0);
+  updatePlayIcon();
+  scheduleWaveDraw();
+}
+
+function seekTo(sec) {
+  const wasPlaying = state.isPlaying;
+  if (wasPlaying) stopSourcesOnly();
+  state.offsetSec = Math.max(0, Math.min(state.duration, sec));
+  el.timeCurrent.textContent = fmtTime(state.offsetSec);
+  if (wasPlaying) {
+    startPlayback();
+  } else {
+    scheduleWaveDraw();
+  }
+}
+
+function updatePlayIcon() {
+  el.iconPlay.classList.toggle("hidden", state.isPlaying);
+  el.iconPause.classList.toggle("hidden", !state.isPlaying);
+  el.btnPlay.setAttribute("aria-label", state.isPlaying ? t("transport.pause") : t("transport.play"));
+}
+
+function updateAbButton() {
+  el.btnAb.classList.toggle("is-original", state.compareOriginal);
+  el.btnAb.querySelectorAll("button[data-ab]").forEach((btn) => {
+    const isOrigBtn = btn.dataset.ab === "original";
+    const pressed = isOrigBtn ? state.compareOriginal : !state.compareOriginal;
+    btn.setAttribute("aria-pressed", String(pressed));
+    btn.classList.toggle("active", pressed);
+  });
+  updateMixSummary();
+}
+
+function setCompareOriginal(nextVal) {
+  if (state.compareOriginal === nextVal) return;
+  state.compareOriginal = nextVal;
+  updateAbButton();
+  applyStemGains();
+  scheduleWaveDraw();
+}
+
+function tickLoop() {
+  if (!state.isPlaying) return;
+  const cur = getCurrentTimeSec();
+  el.timeCurrent.textContent = fmtTime(cur);
+  drawAllWaveforms();
+  if (cur >= state.duration) {
+    stopPlayback();
+    return;
+  }
+  state.rafId = requestAnimationFrame(tickLoop);
+}
+
+// =====================================================================
+// Wavesurfer-style Continuous Symmetrical Waveform + Hover Preview (5.2)
+// =====================================================================
+function scheduleWaveDraw() {
+  if (state.waveRafPending) return;
+  state.waveRafPending = true;
+  requestAnimationFrame(() => {
+    state.waveRafPending = false;
+    drawAllWaveforms();
+  });
+}
+
+function buildStemWaveformPath(stem, w, h) {
+  const innerW = Math.max(1, w - 2 * WAVE_PAD_X);
+  const usableH = Math.max(8, h - 2 * WAVE_PAD_Y);
+  const mid = h / 2;
+  const peaks = stem.peaks || [];
+  const srcN = peaks.length;
+  const path = new Path2D();
+
+  if (!srcN) return path;
+
+  // Resample to ~1 point per CSS pixel (taking max peak per bin)
+  const pts = Math.max(2, Math.min(Math.round(innerW), 1400));
+  const gainScale = Math.min(1.25, 0.4 + stem.gain * 0.6);
+  const amps = new Float32Array(pts);
+
+  for (let i = 0; i < pts; i++) {
+    const s0 = Math.floor((i * srcN) / pts);
+    const s1 = Math.max(s0 + 1, Math.floor(((i + 1) * srcN) / pts));
+    let m = 0;
+    for (let j = s0; j < s1 && j < srcN; j++) {
+      if (peaks[j] > m) m = peaks[j];
+    }
+    amps[i] = Math.max(0.02, Math.min(1, m * gainScale));
+  }
+
+  const dx = innerW / (pts - 1);
+  path.moveTo(WAVE_PAD_X, mid);
+  for (let i = 0; i < pts; i++) {
+    path.lineTo(WAVE_PAD_X + i * dx, mid - amps[i] * (usableH * 0.48));
+  }
+  for (let i = pts - 1; i >= 0; i--) {
+    path.lineTo(WAVE_PAD_X + i * dx, mid + amps[i] * (usableH * 0.48));
+  }
+  path.closePath();
+  return path;
+}
+
+function drawAllWaveforms() {
+  const cur = getCurrentTimeSec();
+  const progress = state.duration > 0 ? Math.max(0, Math.min(1, cur / state.duration)) : 0;
+  const hx = state.hoverFrac;
+  const hoverTimeStr = hx !== null ? fmtTime(hx * state.duration) : "";
+
+  for (let i = 0; i < state.stems.length; i++) {
+    const stem = state.stems[i];
+    const canvas = stem.canvas;
+    if (!canvas) continue;
+
+    const wrap = canvas.parentElement || canvas;
+    const rect = wrap.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    const w = Math.floor(rect.width);
+    const h = Math.floor(rect.height);
+    if (w < 4 || h < 4) continue;
+
+    if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) {
+      canvas.width = Math.round(w * dpr);
+      canvas.height = Math.round(h * dpr);
+      stem.cachedPath = null;
+    }
+
+    if (!stem.cachedPath || stem.cachedW !== w || stem.cachedH !== h || stem.cachedGain !== stem.gain) {
+      stem.cachedPath = buildStemWaveformPath(stem, w, h);
+      stem.cachedW = w;
+      stem.cachedH = h;
+      stem.cachedGain = stem.gain;
+    }
+
+    const ctx = canvas.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    const innerW = Math.max(1, w - 2 * WAVE_PAD_X);
+    const playX = WAVE_PAD_X + progress * innerW;
+    const hoverX = hx !== null ? WAVE_PAD_X + hx * innerW : null;
+    const isDim = getEffectiveStemMuted(stem) || state.compareOriginal;
+
+    if (isDim) {
+      // Single flat dim layer when muted / solo-excluded / A/B=original
+      ctx.fillStyle = "rgba(255,255,255,0.10)";
+      ctx.fill(stem.cachedPath);
+    } else {
+      // Layer 1: Unplayed region
+      ctx.save();
+      ctx.beginPath();
+      ctx.rect(WAVE_PAD_X, 0, innerW, h);
+      ctx.clip();
+      ctx.fillStyle = "rgba(255,255,255,0.17)";
+      ctx.fill(stem.cachedPath);
+      ctx.restore();
+
+      // Layer 2: Hover preview region (from playhead to hover line)
+      if (hoverX !== null && hoverX > playX + 0.5) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(playX, 0, hoverX - playX, h);
+        ctx.clip();
+        ctx.fillStyle = "rgba(255,255,255,0.36)";
+        ctx.fill(stem.cachedPath);
+        ctx.restore();
+      }
+
+      // Layer 3: Played region in stem color + soft glow
+      if (playX > WAVE_PAD_X + 0.5) {
+        ctx.save();
+        ctx.beginPath();
+        ctx.rect(0, 0, playX, h);
+        ctx.clip();
+        ctx.fillStyle = stem.color;
+        ctx.shadowColor = `${stem.color}66`;
+        ctx.shadowBlur = 6;
+        ctx.fill(stem.cachedPath);
+        ctx.restore();
+      }
+    }
+
+    // Center 1px hairline
+    const mid = Math.round(h / 2) + 0.5;
+    ctx.strokeStyle = "rgba(255,255,255,0.08)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(WAVE_PAD_X, mid);
+    ctx.lineTo(w - WAVE_PAD_X, mid);
+    ctx.stroke();
+
+    // Playhead (2px white glowing vertical line)
+    ctx.save();
+    ctx.fillStyle = "#ffffff";
+    ctx.shadowColor = "rgba(255,255,255,0.7)";
+    ctx.shadowBlur = 10;
+    ctx.fillRect(playX - 1, 8, 2, Math.max(0, h - 16));
+    ctx.restore();
+
+    // Synced DOM hover line (every lane) + hover time label (active lane only)
+    if (stem.hoverLineEl && stem.hoverLabelEl) {
+      if (hx !== null) {
+        const leftExpr = `calc(${WAVE_PAD_X}px + (100% - ${WAVE_PAD_X * 2}px) * ${hx.toFixed(5)})`;
+        stem.hoverLineEl.classList.remove("hidden");
+        stem.hoverLineEl.style.left = leftExpr;
+
+        if (state.hoverLaneIdx === i) {
+          stem.hoverLabelEl.classList.remove("hidden");
+          stem.hoverLabelEl.textContent = hoverTimeStr;
+          if (hx > 0.88) {
+            stem.hoverLabelEl.style.left = "auto";
+            stem.hoverLabelEl.style.right = `calc(100% - ${WAVE_PAD_X}px - (100% - ${WAVE_PAD_X * 2}px) * ${hx.toFixed(5)} + 6px)`;
+          } else {
+            stem.hoverLabelEl.style.right = "auto";
+            stem.hoverLabelEl.style.left = `calc(${WAVE_PAD_X}px + (100% - ${WAVE_PAD_X * 2}px) * ${hx.toFixed(5)} + 6px)`;
+          }
+        } else {
+          stem.hoverLabelEl.classList.add("hidden");
+        }
+      } else {
+        stem.hoverLineEl.classList.add("hidden");
+        stem.hoverLabelEl.classList.add("hidden");
+      }
+    }
+  }
+}
+
+// =====================================================================
+// Export Custom 24-bit WAV Mix (Tauri invoke preserved)
+// =====================================================================
+async function exportCustomMix() {
+  if (!state.stems.length) return;
+  const baseName = (state.inputFile?.filename || "mix").replace(/\.[^.]+$/, "");
+  const target = await dialog.save({
+    defaultPath: `${state.jobOutputDir || state.defaultOutputDir}\\${baseName}_custom_mix.wav`,
+    filters: [{ name: "24-bit Lossless WAV", extensions: ["wav"] }],
+  });
+  if (!target) return;
+
+  el.btnExportMix.disabled = true;
+  try {
+    const stemsPayload = state.stems.map((s) => ({
+      path: s.path,
+      gain: s.gain,
+      muted: getEffectiveStemMuted(s),
+    }));
+    const res = await invoke("export_custom_mix", {
+      stems: stemsPayload,
+      masterGain: state.masterGain,
+      outputPath: target,
+    });
+    toast(t("toast.exported"), "ok");
+    invoke("open_in_explorer", { path: res.output_path });
+  } catch (err) {
+    toast(t("toast.error", { msg: err }), "err");
+  } finally {
+    el.btnExportMix.disabled = false;
+  }
+}
+
+// =====================================================================
+// Language Switching
+// =====================================================================
+function syncLangButtons() {
+  el.langSelector.querySelectorAll("button[data-lang]").forEach((btn) => {
+    const active = btn.dataset.lang === LANG;
+    btn.setAttribute("aria-pressed", String(active));
+    btn.classList.toggle("active", active);
+  });
+}
+
+function setLanguage(nextLang) {
+  if (nextLang !== "th" && nextLang !== "en") return;
+  LANG = nextLang;
+  localStorage.setItem("uvr.lang", LANG);
+  applyI18n();
+  syncLangButtons();
+  updateGpuStatusUI();
+  renderFileMeta();
+  renderStep2UI();
+  renderFormatUI();
+  updateSidebarState();
+  updatePlayIcon();
+  updateAbButton();
+  if (state.dialogOpen) renderDialogPresets();
+  if (state.stems.length) {
+    renderStemLanes();
+    applyStemGains();
+  }
+}
+
+// =====================================================================
+// Event Wiring
+// =====================================================================
+el.langSelector.querySelectorAll("button[data-lang]").forEach((btn) => {
+  btn.addEventListener("click", () => setLanguage(btn.dataset.lang));
+});
+
+el.btnMore.addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleMoreMenu();
+});
+
+document.addEventListener("click", (e) => {
+  if (state.menuOpen && !el.moreMenu.contains(e.target) && !el.btnMore.contains(e.target)) {
+    closeMoreMenu();
+  }
+});
+
+el.btnMenuPickModel.addEventListener("click", openModelDialog);
+el.btnOpenModels.addEventListener("click", openModelDialog);
+el.btnCustomChange.addEventListener("click", openModelDialog);
+el.btnCustomReset.addEventListener("click", resetDialogToRecommended);
+
+el.btnCloseModels.addEventListener("click", closeModelDialog);
+el.modelDialog.addEventListener("click", (e) => {
+  if (e.target === el.modelDialog) closeModelDialog();
+});
+el.dialogCategorySeg.querySelectorAll("button[data-category]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.dialogCategory = btn.dataset.category;
+    renderDialogPresets();
+  });
+});
+el.btnDialogApply.addEventListener("click", applyDialogSelection);
+el.btnDialogReset.addEventListener("click", resetDialogToRecommended);
+
+// Step 2 Mode & Quality
+document.querySelectorAll(".mode-choice").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.activeCategory = btn.dataset.mode;
+    state.customPresetId = null;
+    localStorage.setItem("uvr.mode", state.activeCategory);
+    localStorage.removeItem("uvr.customPreset");
+    renderStep2UI();
+  });
+});
+
+el.qualitySelector.querySelectorAll("button[data-quality]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.quality = btn.dataset.quality;
+    state.customPresetId = null;
+    localStorage.setItem("uvr.quality", state.quality);
+    localStorage.removeItem("uvr.customPreset");
+    renderStep2UI();
+  });
+});
+
+// Step 3 Format
+document.querySelectorAll("#format-selector .seg-btn").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    state.outputFormat = btn.dataset.format;
+    localStorage.setItem("uvr.format", state.outputFormat);
+    renderFormatUI();
+  });
+});
+
+el.btnBrowse.addEventListener("click", openFileDialog);
+el.dropzone.addEventListener("click", openFileDialog);
+el.dropzone.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") {
+    e.preventDefault();
+    openFileDialog();
+  }
+});
+el.emptyDropBtn.addEventListener("click", openFileDialog);
+el.btnSeparate.addEventListener("click", runSeparation);
+
+el.btnPlay.addEventListener("click", () => {
+  if (state.isPlaying) pausePlayback();
+  else startPlayback();
+});
+el.btnStop.addEventListener("click", stopPlayback);
+
+el.btnAb.querySelectorAll("button[data-ab]").forEach((btn) => {
+  btn.addEventListener("click", () => {
+    setCompareOriginal(btn.dataset.ab === "original");
+  });
+});
+
+el.speedSlider.addEventListener("input", () => {
+  const wasPlaying = state.isPlaying;
+  if (wasPlaying) state.offsetSec = getCurrentTimeSec();
+  state.playbackRate = parseFloat(el.speedSlider.value);
+  el.speedVal.textContent = `${state.playbackRate.toFixed(2)}×`;
+  if (wasPlaying) startPlayback();
+});
+el.speedSlider.addEventListener("dblclick", () => {
+  const wasPlaying = state.isPlaying;
+  if (wasPlaying) state.offsetSec = getCurrentTimeSec();
+  state.playbackRate = 1.0;
+  el.speedSlider.value = "1.00";
+  el.speedVal.textContent = "1.00×";
+  if (wasPlaying) startPlayback();
+});
+
+el.masterSlider.addEventListener("input", () => {
+  state.masterGain = parseFloat(el.masterSlider.value);
+  el.masterVal.textContent = fmtPct(state.masterGain);
+  el.masterVal.title = fmtDb(state.masterGain);
+  if (state.masterGainNode && state.audioCtx) {
+    state.masterGainNode.gain.setTargetAtTime(state.masterGain, state.audioCtx.currentTime, 0.015);
+  }
+});
+el.masterSlider.addEventListener("dblclick", () => {
+  state.masterGain = 1.0;
+  el.masterSlider.value = "1.00";
+  el.masterVal.textContent = fmtPct(1.0);
+  el.masterVal.title = fmtDb(1.0);
+  if (state.masterGainNode && state.audioCtx) {
+    state.masterGainNode.gain.setTargetAtTime(1.0, state.audioCtx.currentTime, 0.015);
+  }
+});
+
+el.btnExportMix.addEventListener("click", exportCustomMix);
+
+el.btnResetMix.addEventListener("click", () => {
+  for (const stem of state.stems) {
+    stem.gain = 1.0;
+    stem.muted = false;
+    stem.solo = false;
+    stem.cachedPath = null;
+    if (stem.sliderEl) {
+      stem.sliderEl.value = "1.0";
+      stem.sliderEl.title = fmtDb(1.0);
+    }
+    if (stem.dbEl) {
+      stem.dbEl.textContent = fmtPct(1.0);
+      stem.dbEl.title = fmtDb(1.0);
+    }
+  }
+  state.compareOriginal = false;
+  updateAbButton();
+  applyStemGains();
+  scheduleWaveDraw();
+});
+
+el.btnOpenJobDir.addEventListener("click", () => {
+  if (state.jobOutputDir) invoke("open_in_explorer", { path: state.jobOutputDir });
+});
+
+el.btnOpenOutput.addEventListener("click", () => {
+  if (state.defaultOutputDir) invoke("open_in_explorer", { path: state.defaultOutputDir });
+});
+
+el.btnUnloadVram.addEventListener("click", async () => {
+  closeMoreMenu();
+  try {
+    await invoke("unload_vram");
+    toast(t("toast.vramCleared"), "ok");
+  } catch (err) {
+    toast(t("toast.error", { msg: err }), "err");
+  }
+});
+
+// Keyboard shortcuts (Space, O, R, 1-6, Escape)
+window.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    if (state.dialogOpen) closeModelDialog();
+    if (state.menuOpen) closeMoreMenu();
+    return;
+  }
+  if (state.dialogOpen) return;
+  if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
+
+  if (e.code === "Space" && state.stems.length && !state.isSeparating) {
+    e.preventDefault();
+    if (state.isPlaying) pausePlayback();
+    else startPlayback();
+  } else if (e.key.toLowerCase() === "o" && state.stems.length && !state.isSeparating) {
+    setCompareOriginal(!state.compareOriginal);
+  } else if (e.key.toLowerCase() === "r" && state.stems.length && !state.isSeparating) {
+    el.btnResetMix.click();
+  } else if (/^[1-6]$/.test(e.key) && !state.isSeparating) {
+    const idx = parseInt(e.key, 10) - 1;
+    if (state.stems[idx]) {
+      state.stems[idx].solo = !state.stems[idx].solo;
+      if (state.stems[idx].solo) state.stems[idx].muted = false;
+      applyStemGains();
+      scheduleWaveDraw();
+    }
+  }
+});
+
+window.addEventListener("resize", () => {
+  for (const stem of state.stems) {
+    stem.cachedPath = null;
+  }
+  if (state.stems.length) scheduleWaveDraw();
+});
+
+// =====================================================================
+// Tauri Native Drag-and-Drop + Progress Events (Preserved)
+// =====================================================================
+async function setupListeners() {
+  await listen("tauri://drag-enter", () => {
+    if (!state.isSeparating) el.dragOverlay.classList.remove("hidden");
+  });
+  await listen("tauri://drag-leave", () => {
+    el.dragOverlay.classList.add("hidden");
+  });
+  await listen("tauri://drag-drop", (event) => {
+    el.dragOverlay.classList.add("hidden");
+    const paths = event.payload?.paths;
+    if (Array.isArray(paths) && paths.length > 0) {
+      selectAudioPath(paths[0]);
+    }
+  });
+
+  await listen("separation-progress", (event) => {
+    const p = event.payload;
+    if (!p || !state.isSeparating) return;
+    el.progressStage.textContent = (p.stage || "separating").toUpperCase();
+    const friendly = formatFriendlyProgress(p.stage, p.percent, p.message || "");
+    const pct = typeof p.percent === "number" ? p.percent : parseFloat(el.progressFill.style.width) || 10;
+    setProgressUI(pct, friendly, p.message || "");
+  });
+}
+
+// Bootstrap
+(async () => {
+  await loadStrings();
+  renderFormatUI();
+  updateSidebarState();
+  await setupListeners();
+  await initSystem();
+})();

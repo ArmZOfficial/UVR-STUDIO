@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>UTWO UVR Studio — Stem mixer</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Geist:wght@400;500;600;700&amp;family=Geist+Mono:wght@400;500&amp;family=Anuphan:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0;background:#0b0b0d}
+button{font:inherit;color:inherit;cursor:pointer}
+a{color:#c9c9cf}a:hover{color:#fff}
+.glass{position:relative;isolation:isolate;background:linear-gradient(160deg,rgba(255,255,255,.055) 0%,rgba(255,255,255,0) 36%,rgba(255,255,255,.015) 100%),rgba(12,12,14,.58);backdrop-filter:blur(18px) saturate(160%) brightness(.82);-webkit-backdrop-filter:blur(18px) saturate(160%) brightness(.82);border:1px solid rgba(255,255,255,.055);box-shadow:inset 1.5px 1.5px 0 -.5px rgba(255,255,255,.36),inset -1px -1px 0 -.5px rgba(255,255,255,.10),inset 0 0 28px rgba(0,0,0,.4),0 22px 56px -12px rgba(0,0,0,.9)}
+.glite{background:linear-gradient(160deg,rgba(255,255,255,.07) 0%,rgba(255,255,255,.01) 38%,rgba(255,255,255,.02) 100%),rgba(16,16,19,.72);border:1px solid rgba(255,255,255,.055);box-shadow:inset 1.5px 1.5px 0 -.5px rgba(255,255,255,.30),inset -1px -1px 0 -.5px rgba(255,255,255,.08),0 18px 40px -16px rgba(0,0,0,.9)}
+.chrome{background:linear-gradient(180deg,#fff 0%,#dcdce0 40%,#7c7c84 64%,#f1f1f3 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+.logo{display:block;background:linear-gradient(115deg,#9a9aa2 0%,#e9e9ec 30%,#fff 42%,#8a8a92 52%,#d8d8dc 70%,#7a7a82 100%);-webkit-mask:url(/_blob/739f743939b799013716af74e2416d0a) center/contain no-repeat;mask:url(/_blob/739f743939b799013716af74e2416d0a) center/contain no-repeat}
+.kick{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:#8e8e96}
+.ghost{display:inline-flex;align-items:center;gap:8px;min-height:40px;padding:0 16px;border-radius:999px;font-size:13px;color:#d6d6db;border:1px solid rgba(255,255,255,.1);background:rgba(255,255,255,.04);transition:background .2s,color .2s}.ghost:hover{background:rgba(255,255,255,.09);color:#fff}
+.seg{display:flex;padding:3px;border-radius:999px;background:rgba(0,0,0,.35);border:1px solid rgba(255,255,255,.07)}.seg button{border:0;background:transparent;color:#8e8e96;font-size:12px;font-weight:600;padding:7px 12px;border-radius:999px;transition:background .2s,color .2s}.seg button[aria-pressed="true"]{background:rgba(255,255,255,.12);color:#fff;box-shadow:inset 0 1px rgba(255,255,255,.18)}
+.preset{display:flex;flex-direction:column;gap:6px;width:100%;text-align:left;padding:12px 14px;border-radius:16px;border:1px solid rgba(255,255,255,.06);background:rgba(0,0,0,.25);transition:border-color .2s,background .2s}.preset:hover{border-color:rgba(255,255,255,.16)}.preset[aria-pressed="true"]{border-color:rgba(255,255,255,.38);background:rgba(255,255,255,.07);box-shadow:inset 1px 1px 0 -.5px rgba(255,255,255,.4)}
+.ms{width:32px;height:30px;border-radius:9px;border:1px solid rgba(255,255,255,.12);background:rgba(255,255,255,.04);color:#a4a4ac;font-size:11px;font-weight:700;transition:background .2s,color .2s}
+input[type=range]{width:100%;accent-color:#f2f2f3;cursor:pointer;margin:0}
+kbd{font-family:"Geist Mono",monospace;font-size:11px;color:#d6d6db;padding:2px 7px;border-radius:6px;border:1px solid rgba(255,255,255,.14);background:rgba(255,255,255,.04)}
+.bar{flex:1;min-width:0;border-radius:2px;cursor:pointer;transition:background .12s}
+</style>
+</helmet>
+<div style="position: relative; width: 100%; min-height: 900px; box-sizing: border-box; padding: 14px 16px 16px; display: flex; flex-direction: column; gap: 14px; font-family: Geist, Anuphan, system-ui, sans-serif; color: #f2f2f3; overflow: hidden; background: radial-gradient(60% 700px at 50% -240px, rgba(255,255,255,.10), transparent 70%), radial-gradient(720px 620px at 4% 30%, rgba(255,255,255,.045), transparent 70%), radial-gradient(820px 700px at 98% 80%, rgba(255,255,255,.04), transparent 70%), repeating-linear-gradient(104deg, transparent 0, transparent 380px, rgba(255,255,255,.022) 500px, transparent 640px, transparent 980px), linear-gradient(180deg, #0e0e10 0%, #09090a 50%, #0b0b0d 100%)">
+
+<header class="glass" style="display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 16px; min-height: 60px; padding: 8px 10px 8px 20px; border-radius: 999px">
+<div style="display: flex; align-items: center; gap: 14px">
+<span class="logo" role="img" aria-label="UTWO" style="width: 46px; height: 30px"></span>
+<div style="display: flex; align-items: baseline; gap: 10px"><span style="font-size: 15px; font-weight: 600; letter-spacing: -0.01em">UVR Studio</span><span style="font-size: 12px; color: #8e8e96">Local stem separation</span></div>
+</div>
+<div style="display: flex; gap: 8px">
+<span style="display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; font-size: 12px; color: #c9c9cf; background: rgba(124,224,163,.08); border: 1px solid rgba(124,224,163,.25)"><i style="width: 7px; height: 7px; border-radius: 50%; background: #7ce0a3; box-shadow: 0 0 8px #7ce0a3"></i>CUDA worker ready</span>
+<span style="display: inline-flex; align-items: center; gap: 8px; padding: 7px 14px; border-radius: 999px; font-size: 12px; color: #c9c9cf; background: rgba(255,255,255,.04); border: 1px solid rgba(255,255,255,.1)"><i style="width: 7px; height: 7px; border-radius: 50%; background: #7ce0a3"></i>ONNX Runtime bridge</span>
+</div>
+<div style="justify-self: end; display: flex; gap: 8px">
+<button class="ghost" type="button">Clear VRAM</button>
+<button class="ghost" type="button"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"></path></svg>Output folder</button>
+</div>
+</header>
+
+<main style="flex: 1; display: flex; flex-wrap: wrap; gap: 14px; min-height: 0">
+
+<aside style="flex: 1 1 320px; max-width: 340px; display: flex; flex-direction: column; gap: 12px">
+<section class="glass" style="border-radius: 24px; padding: 16px; display: flex; flex-direction: column; gap: 12px">
+<div style="display: flex; justify-content: space-between; align-items: center"><span class="kick">Source</span><button type="button" style="border: 0; background: transparent; font-size: 13px; font-weight: 500; color: #c9c9cf; text-decoration: underline; text-underline-offset: 4px; text-decoration-color: rgba(255,255,255,.25); padding: 6px 0">Replace</button></div>
+<div style="display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 16px; background: rgba(0,0,0,.28); border: 1px solid rgba(255,255,255,.06)">
+<span style="flex: 0 0 auto; width: 42px; height: 42px; border-radius: 12px; display: grid; place-items: center; background: rgba(255,255,255,.10); box-shadow: inset 1px 1px 0 -.5px rgba(255,255,255,.55), 0 6px 18px rgba(0,0,0,.6)"><svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#f2f2f3" stroke-width="1.8" stroke-linecap="round"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg></span>
+<div style="min-width: 0"><div style="font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis">Merry PLLIstmas.wav</div><div style="margin-top: 3px; font-size: 12px; color: #8e8e96; font-variant-numeric: tabular-nums">WAV · 44.1 kHz · Stereo · 3:59</div></div>
+</div>
+</section>
+
+<section class="glass" style="flex: 1; border-radius: 24px; padding: 16px; display: flex; flex-direction: column; gap: 12px; min-height: 0">
+<div style="display: flex; justify-content: space-between; align-items: center; gap: 8px"><span class="kick">Model</span>
+<div class="seg" role="group" aria-label="Separation mode"><button type="button" aria-pressed="{{catVI}}" onClick="{{pickVI}}">Vocal / Inst</button><button type="button" aria-pressed="{{catST}}" onClick="{{pickST}}">Stems</button></div></div>
+<div style="display: flex; flex-direction: column; gap: 8px; flex: 1; overflow-y: auto">
+<sc-for list="{{presets}}" as="p" hint-placeholder-count="3">
+<button class="preset" type="button" aria-pressed="{{p.sel}}" onClick="{{p.pick}}">
+<span style="display: flex; justify-content: space-between; align-items: center; gap: 8px; width: 100%"><span style="font-size: 14px; font-weight: 600">{{p.name}}</span><span style="font-size: 11px; font-weight: 600; padding: 3px 9px; border-radius: 999px; color: #e6e6ea; background: rgba(255,255,255,.08); border: 1px solid rgba(255,255,255,.12); white-space: nowrap">{{p.badge}}</span></span>
+<span style="font-size: 12.5px; line-height: 1.45; color: #a4a4ac">{{p.desc}}</span>
+<span style="display: flex; justify-content: space-between; gap: 8px; width: 100%; font-size: 11.5px; color: #8e8e96"><span>{{p.stems}}</span><span style="{{p.stStyle}}">{{p.status}}</span></span>
+</button>
+</sc-for>
+</div>
+<div style="display: flex; justify-content: space-between; align-items: center; padding-top: 12px; border-top: 1px solid rgba(255,255,255,.07)"><span class="kick">Export format</span>
+<div class="seg" role="group" aria-label="Export format"><sc-for list="{{formats}}" as="f" hint-placeholder-count="3"><button type="button" aria-pressed="{{f.sel}}" onClick="{{f.pick}}">{{f.label}}</button></sc-for></div></div>
+</section>
+
+<section class="glass" style="border-radius: 24px; padding: 14px; display: flex; flex-direction: column; gap: 10px">
+<button type="button" style="display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 50px; border: 0; border-radius: 999px; background: linear-gradient(180deg, #fff, #e2e2e6); color: #000; font-size: 15px; font-weight: 600; box-shadow: 0 0 16px -8px rgba(255,255,255,.45), 0 0 44px -22px rgba(255,255,255,.28)"><svg aria-hidden="true" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 12h3M17 12h3M9 7v10M15 5v14M12 9v6"></path></svg>Separate again</button>
+<p style="margin: 0; display: flex; align-items: center; justify-content: center; gap: 8px; font-size: 12px; color: #a4a4ac"><i style="width: 6px; height: 6px; border-radius: 50%; background: #7ce0a3"></i>6 stems saved to output / Merry PLLIstmas</p>
+</section>
+</aside>
+
+<section style="flex: 999 1 640px; min-width: 0; display: flex; flex-direction: column; gap: 12px">
+<div class="glass" style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 12px; border-radius: 24px">
+<div style="display: flex; align-items: center; gap: 10px">
+<button type="button" onClick="{{togglePlay}}" aria-label="{{playLabel}}" style="width: 46px; height: 46px; border-radius: 50%; border: 0; display: grid; place-items: center; background: linear-gradient(180deg, #fff, #e2e2e6); color: #000; box-shadow: 0 0 18px -6px rgba(255,255,255,.5)">
+<sc-if value="{{playing}}" hint-placeholder-val="{{ false }}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><rect x="6" y="4" width="4" height="16" rx="1"></rect><rect x="14" y="4" width="4" height="16" rx="1"></rect></svg></sc-if>
+<sc-if value="{{paused}}" hint-placeholder-val="{{ true }}"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="currentColor"><path d="M7 4.5v15l13-7.5z"></path></svg></sc-if>
+</button>
+<button type="button" onClick="{{stop}}" aria-label="Stop and rewind" class="ghost" style="width: 44px; height: 44px; padding: 0; justify-content: center"><svg aria-hidden="true" width="13" height="13" viewBox="0 0 24 24" fill="currentColor"><rect x="5" y="5" width="14" height="14" rx="2.5"></rect></svg></button>
+<div style="font-family: 'Geist Mono', monospace; font-size: 15px; font-variant-numeric: tabular-nums; padding: 0 8px"><span>{{timeCur}}</span><span style="color: #6e6e76"> / 03:59.5</span></div>
+<div class="seg" role="group" aria-label="A/B compare"><button type="button" aria-pressed="{{abStems}}" onClick="{{setStems}}">Stems</button><button type="button" aria-pressed="{{abOrig}}" onClick="{{setOrig}}">Original</button></div>
+</div>
+<div style="display: flex; align-items: center; gap: 16px; flex-wrap: wrap">
+<label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #8e8e96">Speed<input type="range" min="0.75" max="1.25" step="0.05" value="{{speed}}" onChange="{{setSpeed}}" style="width: 70px"><span style="min-width: 40px; color: #d6d6db; font-variant-numeric: tabular-nums">{{speedLabel}}</span></label>
+<label style="display: flex; align-items: center; gap: 8px; font-size: 12px; color: #8e8e96">Master<input type="range" min="0" max="1.5" step="0.01" value="{{master}}" onChange="{{setMaster}}" style="width: 70px"><span style="min-width: 54px; color: #d6d6db; font-variant-numeric: tabular-nums">{{masterLabel}}</span></label>
+<button type="button" class="ghost" title="Render the current stem balance to 24-bit WAV" style="min-height: 44px; color: #f2f2f3; border-color: rgba(255,255,255,.2)"><svg aria-hidden="true" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round"><path d="M12 4v11M7 10l5 5 5-5M5 20h14"></path></svg>Export mix</button>
+</div>
+</div>
+
+<div style="display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 0 6px">
+<span style="font-size: 13px; color: #a4a4ac">6 stems · BS-RoFormer SW <sc-if value="{{orig}}" hint-placeholder-val="{{ false }}"><span style="margin-left: 8px; padding: 3px 10px; border-radius: 999px; font-size: 11.5px; color: #8bc8f5; background: rgba(120,185,237,.12); border: 1px solid rgba(120,185,237,.3)">Listening to original mix</span></sc-if></span>
+<span style="display: flex; gap: 18px; font-size: 13px"><button type="button" onClick="{{resetMix}}" style="border: 0; background: transparent; color: #c9c9cf; padding: 6px 0">Reset faders</button><button type="button" style="border: 0; background: transparent; color: #c9c9cf; padding: 6px 0">Reveal stems folder</button></span>
+</div>
+
+<div style="display: flex; flex-direction: column; gap: 8px">
+<sc-for list="{{stems}}" as="s" hint-placeholder-count="6">
+<div class="glite" style="display: grid; grid-template-columns: 236px minmax(0, 1fr); height: 90px; border-radius: 18px; overflow: hidden; {{s.laneStyle}}">
+<div style="display: flex; flex-direction: column; justify-content: center; gap: 10px; padding: 0 14px 0 16px; border-right: 1px solid rgba(255,255,255,.06)">
+<div style="display: flex; align-items: center; gap: 9px">
+<i style="width: 9px; height: 9px; border-radius: 50%; {{s.dot}}"></i>
+<span style="font-size: 14px; font-weight: 600; flex: 1">{{s.name}}</span>
+<kbd>{{s.key}}</kbd>
+<button class="ms" type="button" aria-pressed="{{s.mutedStr}}" aria-label="Mute {{s.name}}" onClick="{{s.toggleMute}}" style="{{s.muteStyle}}">M</button>
+<button class="ms" type="button" aria-pressed="{{s.soloStr}}" aria-label="Solo {{s.name}}" onClick="{{s.toggleSolo}}" style="{{s.soloStyle}}">S</button>
+</div>
+<label style="display: flex; align-items: center; gap: 10px"><span style="position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0)">{{s.name}} volume</span><input type="range" min="0" max="1.5" step="0.01" value="{{s.gain}}" onChange="{{s.setGain}}" style="{{s.accent}}"><span style="min-width: 54px; text-align: right; font-size: 11.5px; color: #8e8e96; font-variant-numeric: tabular-nums">{{s.db}}</span></label>
+</div>
+<div onClick="{{s.seek}}" style="position: relative; padding: 10px 16px; cursor: pointer; background: linear-gradient(180deg, rgba(255,255,255,.015), rgba(0,0,0,.12))">
+<svg aria-hidden="true" viewBox="0 0 1000 100" preserveAspectRatio="none" style="display: block; width: 100%; height: 100%"><path d="{{s.dRest}}" style="fill: rgba(255,255,255,.17)"></path><path d="{{s.dPrev}}" style="fill: rgba(255,255,255,.36)"></path><path d="{{s.dPlayed}}" style="{{s.playedFill}}"></path><line x1="0" y1="50" x2="1000" y2="50" style="stroke: rgba(255,255,255,.08); stroke-width: 1; vector-effect: non-scaling-stroke"></line></svg>
+<i style="position: absolute; top: 8px; bottom: 8px; width: 2px; margin-left: -1px; border-radius: 2px; background: #fff; box-shadow: 0 0 10px rgba(255,255,255,.7); {{s.playhead}}"></i>
+</div>
+</div>
+</sc-for>
+</div>
+
+<div style="display: flex; flex-wrap: wrap; gap: 18px; padding: 4px 6px 0; font-size: 12px; color: #8e8e96">
+<span><kbd>Space</kbd> Play / Pause</span><span><kbd>O</kbd> A/B with original</span><span><kbd>1</kbd>–<kbd>6</kbd> Solo stem</span><span><kbd>R</kbd> Reset faders</span><span>Click a waveform to seek</span>
+</div>
+</section>
+</main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  constructor(p) {
+    super(p);
+    this.state = { cat: 'stems', model: 'sw', fmt: 'WAV', pos: 19.7, playing: false, orig: false, speed: 1, master: 1,
+      mix: { Vocals: { g: 1, m: false, s: false }, Drums: { g: 1, m: false, s: false }, Bass: { g: 0.85, m: false, s: false }, Guitar: { g: 1, m: false, s: false }, Piano: { g: 1, m: true, s: false }, Other: { g: 1, m: false, s: false } } };
+  }
+  componentDidMount() { this.t = setInterval(() => { if (this.state.playing) this.setState({ pos: (this.state.pos + 0.05 * this.state.speed) % 100 }); }, 120); }
+  componentWillUnmount() { clearInterval(this.t); }
+  renderVals() {
+    const st = this.state;
+    const db = (g) => g <= 0.001 ? '−∞ dB' : ((20 * Math.log10(g)) >= 0 ? '+' : '') + (20 * Math.log10(g)).toFixed(1) + ' dB';
+    const tc = (s) => { const m = Math.floor(s / 60), r = s - m * 60; return String(m).padStart(2, '0') + ':' + r.toFixed(1).padStart(4, '0'); };
+    const P = [
+      { id: 'viper', cat: 'vi', name: 'BS-RoFormer ViperX', badge: 'SDR 12.97', desc: 'Cleanest vocal / instrumental split. The default for covers.', stems: 'Vocals · Instrumental', cached: true, size: '610 MB' },
+      { id: 'mel', cat: 'vi', name: 'Mel-Band RoFormer', badge: 'Ultra clean', desc: 'Extra-clean vocals with less instrument bleed.', stems: 'Vocals · Instrumental', cached: false },
+      { id: 'sw', cat: 'stems', name: 'BS-RoFormer SW', badge: '6 stems · Best', desc: 'Highest-quality multi-stem split for full arrangements.', stems: 'Vox · Bass · Drums · Gtr · Piano · Other', cached: true },
+      { id: 'ft', cat: 'stems', name: 'HTDemucs ft', badge: '4 stems · Fast', desc: 'Fine-tuned Demucs. Quick vocals, drums and bass.', stems: 'Vocals · Drums · Bass · Other', cached: false },
+      { id: '6s', cat: 'stems', name: 'HTDemucs 6s', badge: '6 stems · Fast', desc: 'Six stems in one fast pass.', stems: 'Vox · Bass · Drums · Gtr · Piano · Other', cached: false }
+    ];
+    const C = { Vocals: '#8bc8f5', Drums: '#ff8a80', Bass: '#ffd257', Guitar: '#f66bb0', Piano: '#c084fc', Other: '#b4b4bb' };
+    const names = Object.keys(C), anySolo = names.some((n) => st.mix[n].s);
+    const rnd = (i, s) => { const x = Math.sin(i * 12.9898 + s * 78.233) * 43758.5453; return x - Math.floor(x); };
+    const shape = (n, i, k) => {
+      const env = 0.55 + 0.45 * Math.sin(i / 120 * Math.PI * 3 + k), r = rnd(i, k + 1);
+      if (n === 'Vocals') return (i % 40) < 6 ? 0.06 : env * (0.45 + 0.55 * r);
+      if (n === 'Drums') return i % 4 === 0 ? 0.75 + 0.25 * r : 0.18 + 0.3 * r;
+      if (n === 'Bass') return 0.35 + 0.3 * env + 0.1 * r;
+      if (n === 'Piano') return i < 30 || i > 96 ? 0.25 + 0.5 * r * env : 0.12 + 0.2 * r;
+      return env * (0.3 + 0.6 * r);
+    };
+    const setMix = (n, patch) => this.setState({ mix: Object.assign({}, st.mix, { [n]: Object.assign({}, st.mix[n], patch) }) });
+
+    const N = 360;
+    const amps = (kind, k, g) => { const a = []; for (let j = 0; j < N; j++) { const t = j / N * 120; const env = 0.55 + 0.45 * Math.sin(t / 120 * Math.PI * 3 + k); const r = rnd(j * 3.1, k + 1), r2 = rnd(j * 7.7, k + 5);
+        let v; if (kind === 'Vocals') v = (t % 40) < 6 ? 0.03 + 0.03 * r : env * (0.35 + 0.45 * r + 0.2 * r2);
+        else if (kind === 'Drums') v = (j % 12) < 2 ? 0.7 + 0.3 * r : 0.12 + 0.28 * r * r2 + 0.1 * r;
+        else if (kind === 'Bass') v = 0.32 + 0.3 * env + 0.12 * r;
+        else if (kind === 'Piano') v = t < 30 || t > 96 ? 0.15 + 0.55 * r * env : 0.08 + 0.18 * r;
+        else v = env * (0.25 + 0.5 * r + 0.25 * r2);
+        a.push(Math.max(0.02, Math.min(1, v * Math.min(1.25, 0.4 + g * 0.6)))); } return a; };
+    const seg = (a, from, to) => { if (to - from < 1) return ''; const sx = 1000 / (N - 1); let d = 'M' + (from * sx).toFixed(1) + ' 50'; for (let j = from; j <= to; j++) d += 'L' + (j * sx).toFixed(1) + ' ' + (50 - a[j] * 48).toFixed(1); for (let j = to; j >= from; j--) d += 'L' + (j * sx).toFixed(1) + ' ' + (50 + a[j] * 48).toFixed(1); return d + 'Z'; };
+    const stems = names.map((n, k) => {
+      const m = st.mix[n], silent = m.m || (anySolo && !m.s), dim = silent || st.orig;
+      const bars = [];
+      const A = amps(n, k, m.g), pI = Math.round(st.pos / 100 * (N - 1)), hI = null === null ? pI : Math.round(null * (N - 1));
+      const dPlayed = dim ? '' : seg(A, 0, pI), dPrev = dim || hI <= pI ? '' : seg(A, pI, hI), dRest = dim ? seg(A, 0, N - 1) : seg(A, Math.max(pI, hI), N - 1);
+      return { dPlayed, dPrev, dRest, playedFill: 'fill: ' + C[n] + '; filter: drop-shadow(0 0 6px ' + C[n] + '66)', seek: (e) => { const r = e.currentTarget.getBoundingClientRect(); this.setState({ pos: Math.max(0, Math.min(1, (e.clientX - r.left - 16) / (r.width - 32))) * 100 }); },
+        name: n, key: String(k + 1), bars, gain: m.g, db: db(m.g), playhead: 'left: calc(16px + (100% - 32px) * ' + (st.pos / 100).toFixed(4) + ')',
+        dot: 'background: ' + C[n] + '; box-shadow: 0 0 10px ' + C[n],
+        accent: 'accent-color: ' + C[n],
+        laneStyle: silent ? 'opacity: .45' : m.s ? 'border-color: rgba(255,255,255,.35)' : '',
+        mutedStr: String(m.m), soloStr: String(m.s),
+        muteStyle: m.m ? 'background: #ff8a80; border-color: #ff8a80; color: #1a0b0a' : '',
+        soloStyle: m.s ? 'background: #f2f2f3; border-color: #f2f2f3; color: #000' : '',
+        toggleMute: () => setMix(n, { m: !m.m }), toggleSolo: () => setMix(n, { s: !m.s }),
+        setGain: (e) => setMix(n, { g: Number(e.target.value) }) };
+    });
+    return {
+      catVI: String(st.cat === 'vi'), catST: String(st.cat === 'stems'),
+      pickVI: () => this.setState({ cat: 'vi' }), pickST: () => this.setState({ cat: 'stems' }),
+      presets: P.filter((p) => p.cat === st.cat).map((p) => ({ ...p, sel: String(st.model === p.id), pick: () => this.setState({ model: p.id }),
+        status: p.cached ? 'Cached' + (p.size ? ' · ' + p.size : '') : 'Downloads on first run', stStyle: p.cached ? 'color: #7ce0a3' : '' })),
+      formats: ['WAV', 'FLAC', 'MP3'].map((f) => ({ label: f, sel: String(st.fmt === f), pick: () => this.setState({ fmt: f }) })),
+      playing: st.playing, paused: !st.playing, playLabel: st.playing ? 'Pause' : 'Play',
+      togglePlay: () => this.setState({ playing: !st.playing }), stop: () => this.setState({ playing: false, pos: 0 }),
+      timeCur: tc(st.pos / 100 * 239.5),
+      abStems: String(!st.orig), abOrig: String(st.orig), orig: st.orig,
+      setStems: () => this.setState({ orig: false }), setOrig: () => this.setState({ orig: true }),
+      speed: st.speed, speedLabel: st.speed.toFixed(2) + '×', setSpeed: (e) => this.setState({ speed: Number(e.target.value) }),
+      master: st.master, masterLabel: db(st.master), setMaster: (e) => this.setState({ master: Number(e.target.value) }),
+      resetMix: () => { const mix = {}; names.forEach((n) => { mix[n] = { g: 1, m: false, s: false }; }); this.setState({ mix }); },
+      stems, playhead: 'left: calc(16px + (100% - 32px) * ' + (st.pos / 100).toFixed(4) + ')'
+    };
+  }
+}
+</script>
+</body>
+</html>
