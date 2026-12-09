@@ -1,9 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::HashMap;
-use std::path::PathBuf;
+use std::collections::{HashMap, VecDeque};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 use std::sync::Arc;
 use tauri::{AppHandle, Emitter};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
@@ -12,6 +13,9 @@ use tokio::sync::{oneshot, Mutex};
 
 #[cfg(target_os = "windows")]
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+
+const CRASH_PREFIX: &str = "CUDA worker terminated unexpectedly";
+const STDERR_TAIL_LINES: usize = 80;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProgressEvent {
@@ -27,6 +31,8 @@ pub struct WorkerManager {
     child: Arc<Mutex<Option<Child>>>,
     pending: Arc<Mutex<HashMap<u64, oneshot::Sender<Result<Value, String>>>>>,
     next_id: AtomicU64,
+    /// After a native crash the worker restarts with UTWO_SAFE_GPU=1 (FP32, no cuDNN tuning).
+    safe_gpu: AtomicBool,
 }
 
 impl WorkerManager {
@@ -37,6 +43,7 @@ impl WorkerManager {
             child: Arc::new(Mutex::new(None)),
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
+            safe_gpu: AtomicBool::new(false),
         }
     }
 
@@ -78,7 +85,11 @@ impl WorkerManager {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
+            .env("PYTHONFAULTHANDLER", "1")
             .kill_on_drop(true);
+        if self.safe_gpu.load(Ordering::SeqCst) {
+            cmd.env("UTWO_SAFE_GPU", "1");
+        }
 
         #[cfg(target_os = "windows")]
         {
@@ -108,7 +119,30 @@ impl WorkerManager {
         let (ready_tx, ready_rx) = oneshot::channel::<Result<(), String>>();
         let ready_tx = Arc::new(Mutex::new(Some(ready_tx)));
 
+        // Stderr reader task: forward diagnostics and keep the tail for crash reports
+        let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let tail_err = Arc::clone(&tail);
+        let app_err = app.clone();
+        let stderr_task = tokio::spawn(async move {
+            let mut lines = BufReader::new(stderr).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                if line.trim().is_empty() {
+                    continue;
+                }
+                {
+                    let mut t = tail_err.lock().await;
+                    if t.len() == STDERR_TAIL_LINES {
+                        t.pop_front();
+                    }
+                    t.push_back(line.clone());
+                }
+                let _ = app_err.emit("worker-log", line);
+            }
+        });
+
         // Stdout reader task (JSON-lines protocol)
+        let child_arc = Arc::clone(&self.child);
+        let crash_log = self.project_root.join("worker-crash.log");
         let pending_clone = Arc::clone(&self.pending);
         let app_clone = app.clone();
         let ready_tx_out = Arc::clone(&ready_tx);
@@ -164,24 +198,28 @@ impl WorkerManager {
                 }
             }
 
-            // Worker closed — fail any pending calls
+            // Worker closed — collect why, then fail any pending calls
+            let _ = tokio::time::timeout(Duration::from_secs(3), stderr_task).await;
+            let exit_code = {
+                let mut guard = child_arc.lock().await;
+                match guard.as_mut() {
+                    Some(c) => tokio::time::timeout(Duration::from_secs(3), c.wait())
+                        .await
+                        .ok()
+                        .and_then(|r| r.ok())
+                        .and_then(|s| s.code()),
+                    None => None,
+                }
+            };
+            let tail: Vec<String> = tail.lock().await.iter().cloned().collect();
+            let detail = crash_detail(exit_code, &tail, &crash_log);
+
             if let Some(tx) = ready_tx_out.lock().await.take() {
-                let _ = tx.send(Err("Worker exited before signaling ready".to_string()));
+                let _ = tx.send(Err(format!("Worker exited before signaling ready ({detail})")));
             }
             let mut map = pending_clone.lock().await;
             for (_, tx) in map.drain() {
-                let _ = tx.send(Err("CUDA worker terminated unexpectedly".to_string()));
-            }
-        });
-
-        // Stderr reader task (emit diagnostics to frontend console / logs)
-        let app_err = app.clone();
-        tokio::spawn(async move {
-            let mut lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = lines.next_line().await {
-                if !line.trim().is_empty() {
-                    let _ = app_err.emit("worker-log", line);
-                }
+                let _ = tx.send(Err(format!("{CRASH_PREFIX} ({detail})")));
             }
         });
 
@@ -193,7 +231,27 @@ impl WorkerManager {
         }
     }
 
-    pub async fn request(&self, app: &AppHandle, mut payload: Value) -> Result<Value, String> {
+    /// Sends a request; if the worker dies natively during separation/warmup, restarts it once
+    /// in safe GPU mode (FP32, PyTorch defaults) and retries.
+    pub async fn request(&self, app: &AppHandle, payload: Value) -> Result<Value, String> {
+        let cmd = payload.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        match self.request_once(app, payload.clone()).await {
+            Err(e)
+                if e.starts_with(CRASH_PREFIX)
+                    && matches!(cmd.as_str(), "separate" | "warmup")
+                    && !self.safe_gpu.swap(true, Ordering::SeqCst) =>
+            {
+                let _ = app.emit(
+                    "worker-log",
+                    format!("[host] {e}; restarting worker in safe GPU mode and retrying"),
+                );
+                self.request_once(app, payload).await
+            }
+            other => other,
+        }
+    }
+
+    async fn request_once(&self, app: &AppHandle, mut payload: Value) -> Result<Value, String> {
         self.ensure_started(app).await?;
 
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
@@ -229,5 +287,79 @@ impl WorkerManager {
             let _ = child.kill().await;
         }
         *self.stdin.lock().await = None;
+    }
+}
+
+/// One-line summary of a worker crash for the UI; the full stderr tail goes to worker-crash.log.
+fn crash_detail(exit_code: Option<i32>, tail: &[String], log_path: &Path) -> String {
+    let code = match exit_code {
+        Some(c) => {
+            let u = c as u32;
+            let name = match u {
+                0xC000_0005 => " access violation",
+                0xC000_0409 => " fail-fast / stack buffer overrun",
+                0xC000_0374 => " heap corruption",
+                0xC000_00FD => " stack overflow",
+                0xC000_001D => " illegal instruction",
+                0xC000_0017 | 0xC000_012D => " out of memory",
+                3 => " abort()",
+                _ => "",
+            };
+            if u >= 0xC000_0000 {
+                format!("exit 0x{u:08X}{name}")
+            } else {
+                format!("exit {c}{name}")
+            }
+        }
+        None => "no exit code".to_string(),
+    };
+
+    // Most telling line: a fatal/exception marker, else the last line printed.
+    let key = tail
+        .iter()
+        .rev()
+        .find(|l| {
+            let l = l.to_ascii_lowercase();
+            l.contains("fatal") || l.contains("error") || l.contains("exception")
+        })
+        .or_else(|| tail.last())
+        .map(|l| {
+            let l = l.trim();
+            if l.chars().count() > 160 {
+                format!("{}…", l.chars().take(160).collect::<String>())
+            } else {
+                l.to_string()
+            }
+        });
+
+    let logged = std::fs::write(log_path, format!("{code}\n\n{}\n", tail.join("\n"))).is_ok();
+
+    let mut out = code;
+    if let Some(k) = key {
+        out.push_str(": ");
+        out.push_str(&k);
+    }
+    if logged {
+        out.push_str(&format!(" — log: {}", log_path.display()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::crash_detail;
+
+    #[test]
+    fn crash_detail_names_code_and_fatal_line() {
+        let dir = std::env::temp_dir().join("utwo-crash-detail-test.log");
+        let tail = vec![
+            "Separating...".to_string(),
+            "Windows fatal exception: access violation".to_string(),
+            "  File \"x.py\", line 1".to_string(),
+        ];
+        let d = crash_detail(Some(0xC000_0005u32 as i32), &tail, &dir);
+        assert!(d.starts_with("exit 0xC0000005 access violation: Windows fatal exception"), "{d}");
+        assert!(d.contains("log: "), "{d}");
+        let _ = std::fs::remove_file(dir);
     }
 }

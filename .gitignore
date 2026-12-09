@@ -17,6 +17,7 @@ models/
 # user results / logs
 output/
 setup-log.txt
+worker-crash.log
 
 # misc
 UTWO-UVR-design-handoff.zip

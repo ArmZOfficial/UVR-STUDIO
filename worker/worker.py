@@ -6,6 +6,7 @@ All third-party logs are redirected to stderr so stdout stays strictly valid JSO
 
 from __future__ import annotations
 
+import faulthandler
 import gc
 import json
 import logging
@@ -71,6 +72,12 @@ class _TqdmProgressStderr:
     def __getattr__(self, name: str) -> Any:
         return getattr(self._wrapped, name)
 
+
+# Dump a Python stack on native crashes (CUDA/cuDNN access violations etc.) so the host can report them.
+faulthandler.enable(file=_REAL_STDERR, all_threads=True)
+
+# Set by the host after a crash: plain FP32, no cuDNN autotune / TF32 / forced attention kernels.
+SAFE_GPU = os.environ.get("UTWO_SAFE_GPU") == "1"
 
 sys.stderr = _TqdmProgressStderr(_REAL_STDERR)
 # Redirect default stdout to stderr so print() inside libraries never corrupts JSON IPC
@@ -344,6 +351,12 @@ class ProgressLogHandler(logging.Handler):
         )
 
 
+def cuda_precision(model_names: list[str]) -> str:
+    if SAFE_GPU:
+        return "fp32"
+    return "native_fp16" if all("roformer" in m.lower() for m in model_names) else "autocast"
+
+
 class SeparationEngine:
     def __init__(self) -> None:
         self.models_dir = Path(__file__).resolve().parent.parent / "models"
@@ -395,17 +408,26 @@ class SeparationEngine:
             pass
 
         if torch.cuda.is_available():
-            # Zero-loss Tensor Core acceleration for RTX 40 (Ada) & RTX 50 (Blackwell)
-            torch.backends.cuda.matmul.allow_tf32 = True
-            torch.backends.cudnn.allow_tf32 = True
-            torch.backends.cudnn.benchmark = True
-            torch.set_float32_matmul_precision("high")
-            if hasattr(torch.backends.cuda, "enable_flash_sdp"):
-                torch.backends.cuda.enable_flash_sdp(True)
-            if hasattr(torch.backends.cuda, "enable_mem_efficient_sdp"):
-                torch.backends.cuda.enable_mem_efficient_sdp(True)
-            if hasattr(torch.backends.cuda, "enable_cudnn_sdp"):
-                torch.backends.cuda.enable_cudnn_sdp(True)
+            major, minor = torch.cuda.get_device_capability(0)
+            sys.stderr.write(
+                f"[worker] {torch.cuda.get_device_name(0)} sm_{major}{minor}, torch {torch.__version__}, "
+                f"cuDNN {torch.backends.cudnn.version()}, safe_gpu={SAFE_GPU}\n"
+            )
+            if SAFE_GPU:
+                torch.backends.cudnn.benchmark = False
+                torch.backends.cuda.matmul.allow_tf32 = False
+                torch.backends.cudnn.allow_tf32 = False
+            else:
+                # Zero-loss Tensor Core acceleration for RTX 30/40/50
+                torch.backends.cuda.matmul.allow_tf32 = True
+                torch.backends.cudnn.allow_tf32 = True
+                torch.set_float32_matmul_precision("high")
+                # Forced cuDNN autotune / cuDNN attention are the riskiest native paths on
+                # Blackwell (RTX 50, sm_100/sm_120), so keep PyTorch's own defaults there.
+                if major < 10:
+                    torch.backends.cudnn.benchmark = True
+                    if hasattr(torch.backends.cuda, "enable_cudnn_sdp"):
+                        torch.backends.cuda.enable_cudnn_sdp(True)
         self._gpu_tuned = True
 
     def get_info(self) -> dict[str, Any]:
@@ -465,8 +487,7 @@ class SeparationEngine:
         if self.loaded_model == model_filename and self.separator is not None:
             return {"warmed": True, "already_loaded": True}
 
-        is_roformer = "roformer" in model_filename.lower()
-        precision_mode = "native_fp16" if is_roformer else "autocast"
+        precision_mode = cuda_precision([model_filename])
         Path(output_dir).mkdir(parents=True, exist_ok=True)
         self.separator = Separator(
             log_level=logging.WARNING,
@@ -546,9 +567,8 @@ class SeparationEngine:
                 else model_filename
             )
             model_names = model_spec if isinstance(model_spec, list) else [model_spec]
-            is_roformer = all("roformer" in m.lower() for m in model_names)
             if backend == "cuda":
-                precision_mode = "native_fp16" if is_roformer else "autocast"
+                precision_mode = cuda_precision(model_names)
             else:
                 # DirectML & CPU stay in safe FP32 to prevent NaN/driver issues
                 precision_mode = "fp32"
