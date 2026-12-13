@@ -1008,11 +1008,27 @@ function ensureAudioContext() {
   return state.audioCtx;
 }
 
-async function decodeUrlToBuffer(url) {
+async function decodeAudioFile(filePath) {
   const ctx = ensureAudioContext();
-  const resp = await fetch(url);
-  if (!resp.ok) throw new Error(`HTTP ${resp.status} loading audio`);
-  const arr = await resp.arrayBuffer();
+  let arr;
+  try {
+    // Primary: native Tauri 2 binary IPC (immune to #, [], +, Thai chars, CORS, or proxy issues)
+    const raw = await invoke("read_audio_bytes", { path: filePath });
+    if (raw instanceof ArrayBuffer) {
+      arr = raw;
+    } else if (ArrayBuffer.isView(raw)) {
+      arr = raw.buffer.slice(raw.byteOffset, raw.byteOffset + raw.byteLength);
+    } else if (Array.isArray(raw)) {
+      arr = new Uint8Array(raw).buffer;
+    } else {
+      throw new Error("Unexpected audio buffer response");
+    }
+  } catch (ipcErr) {
+    // Fallback to custom URI protocol
+    const resp = await fetch(stemStreamUrl(filePath));
+    if (!resp.ok) throw new Error(`HTTP ${resp.status} loading audio (${ipcErr})`);
+    arr = await resp.arrayBuffer();
+  }
   return await ctx.decodeAudioData(arr);
 }
 
@@ -1024,7 +1040,7 @@ async function loadStemsIntoMixer(jobResult) {
     jobResult.stems.map(async (s) => {
       const [wave, buffer] = await Promise.all([
         invoke("compute_waveform", { path: s.path, bins: 720 }),
-        decodeUrlToBuffer(stemStreamUrl(s.path)),
+        decodeAudioFile(s.path),
       ]);
       const gainNode = ctx.createGain();
       gainNode.gain.value = 1.0;
@@ -1055,7 +1071,7 @@ async function loadStemsIntoMixer(jobResult) {
   // Load original in background for A/B compare
   state.originalBuffer = null;
   if (state.inputFile) {
-    decodeUrlToBuffer(stemStreamUrl(state.inputFile.path))
+    decodeAudioFile(state.inputFile.path)
       .then((buf) => {
         state.originalBuffer = buf;
       })

@@ -297,6 +297,16 @@ async fn unload_vram(app: AppHandle, state: State<'_, AppState>) -> Result<Value
 }
 
 #[tauri::command]
+async fn read_audio_bytes(path: String) -> Result<tauri::ipc::Response, String> {
+    let bytes = tokio::task::spawn_blocking(move || {
+        std::fs::read(&path).map_err(|e| format!("Cannot read audio file: {e}"))
+    })
+    .await
+    .map_err(|e| format!("Audio read task failed: {e}"))??;
+    Ok(tauri::ipc::Response::new(bytes))
+}
+
+#[tauri::command]
 async fn export_custom_mix(
     stems: Vec<MixStemInput>,
     master_gain: f32,
@@ -374,6 +384,7 @@ pub fn run() {
             let Some(file_path) = raw_path else {
                 return Response::builder()
                     .status(StatusCode::BAD_REQUEST)
+                    .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                     .body(b"Missing path parameter".to_vec())
                     .unwrap();
             };
@@ -384,6 +395,7 @@ pub fn run() {
                 Err(_) => {
                     return Response::builder()
                         .status(StatusCode::NOT_FOUND)
+                        .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
                         .body(b"Audio file not found".to_vec())
                         .unwrap();
                 }
@@ -406,6 +418,7 @@ pub fn run() {
             analyze_music,
             warmup_model,
             unload_vram,
+            read_audio_bytes,
             export_custom_mix,
             open_in_explorer,
         ])
