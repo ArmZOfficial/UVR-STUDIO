@@ -5,6 +5,8 @@ const { listen } = window.__TAURI__.event;
 const dialog = window.__TAURI__.dialog;
 
 const STEM_COLORS = {
+  "Lead Vocals": "#8bc8f5",
+  Harmonies: "#f6a66b",
   Vocals: "#8bc8f5",
   Instrumental: "#7ce0a3",
   Drums: "#ff8a80",
@@ -19,13 +21,21 @@ const SIMPLE_PRESET_MAP = {
     best: "vocal_bs_roformer",
     fast: "vocal_fast_onnx",
   },
+  vocal_harmo: {
+    best: "vocal_fv7_harmo_becruily",
+    fast: "vocal_fv7_harmo_gabox",
+  },
   stems: {
     best: "stems_6_bs_roformer_sw",
     fast: "stems_6_htdemucs",
   },
 };
 
-const RECOMMENDED_IDS = new Set(["vocal_bs_roformer", "stems_6_bs_roformer_sw"]);
+const RECOMMENDED_IDS = new Set([
+  "vocal_bs_roformer",
+  "vocal_fv7_harmo_becruily",
+  "stems_6_bs_roformer_sw",
+]);
 const WAVE_PAD_X = 16;
 const WAVE_PAD_Y = 10;
 
@@ -71,7 +81,9 @@ async function loadStrings() {
 const state = {
   system: null,
   presets: [],
-  activeCategory: localStorage.getItem("uvr.mode") === "stems" ? "stems" : "vocal_inst",
+  activeCategory: ["vocal_inst", "vocal_harmo", "stems"].includes(localStorage.getItem("uvr.mode"))
+    ? localStorage.getItem("uvr.mode")
+    : "vocal_inst",
   quality: localStorage.getItem("uvr.quality") === "fast" ? "fast" : "best",
   customPresetId: localStorage.getItem("uvr.customPreset") || null,
   selectedModel: "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
@@ -557,7 +569,11 @@ function updateSidebarState() {
 
   if (busy && active) {
     el.step2Title.textContent =
-      state.activeCategory === "stems" ? t("mode.stems.title") : t("mode.vi.title");
+      state.activeCategory === "stems"
+        ? t("mode.stems.title")
+        : state.activeCategory === "vocal_harmo"
+        ? t("mode.harmo.title")
+        : t("mode.vi.title");
     const qLabel = state.customPresetId
       ? getPresetName(active)
       : state.quality === "fast"
@@ -784,6 +800,7 @@ function formatFriendlyProgress(stage, percent, rawMessage) {
     return t("progress.chunk", { i: chunkMatch[1], n: chunkMatch[2] });
   }
   if (stage === "loading") return t("status.gpu.loading");
+  if (stage === "analyzing") return t("analysis.analyzing");
   if (stage === "saving" || stage === "done") return t("action.separating");
   return t("action.separating");
 }
@@ -830,10 +847,17 @@ async function runSeparation() {
     });
 
     state.jobOutputDir = res.output_dir;
-    setProgressUI(96, t("action.separating"));
+    setProgressUI(98, t("action.separating"));
 
-    // Analyze Key, BPM & Time Signature from the separated stems in parallel with waveform/WebAudio loading
-    const analysisPromise = runMusicAnalysis(res.stems, state.inputFile?.path ?? null);
+    // Use inline analysis returned alongside renamed stems (falls back to async analyze if missing)
+    let analysisPromise = Promise.resolve();
+    if (res.analysis) {
+      state.musicAnalysis = res.analysis;
+      state.isAnalyzingMusic = false;
+      renderMusicInfo();
+    } else {
+      analysisPromise = runMusicAnalysis(res.stems, state.inputFile?.path ?? null);
+    }
 
     await loadStemsIntoMixer(res);
 
@@ -1498,9 +1522,19 @@ function drawAllWaveforms() {
 // =====================================================================
 async function exportCustomMix() {
   if (!state.stems.length) return;
-  const baseName = (state.inputFile?.filename || "mix").replace(/\.[^.]+$/, "");
+  const baseName = (state.inputFile?.filename || "mix").replace(/\.[^.]+$/, "").trim() || "mix";
+  const info = state.musicAnalysis;
+  const metaParts = [];
+  if (info && Number.isFinite(info.bpm) && info.bpm > 0) metaParts.push(`${formatBpmValue(info.bpm)}BPM`);
+  if (info?.key_short && info.key_short !== "—" && info.key_short !== "Unknown") metaParts.push(info.key_short);
+  if (info?.time_signature) metaParts.push(info.time_signature.replace(/\//g, "-"));
+  const metaTag = metaParts.length ? ` [${metaParts.join(" ")}]` : "";
+  const activePreset = resolveActivePreset();
+  const modelTag = activePreset?.short_tag ? ` (${activePreset.short_tag})` : "";
+  const defaultFile = `${baseName}${metaTag} - Custom Mix${modelTag}.wav`;
+
   const target = await dialog.save({
-    defaultPath: `${state.jobOutputDir || state.defaultOutputDir}\\${baseName}_custom_mix.wav`,
+    defaultPath: `${state.jobOutputDir || state.defaultOutputDir}\\${defaultFile}`,
     filters: [{ name: "24-bit Lossless WAV", extensions: ["wav"] }],
   });
   if (!target) return;

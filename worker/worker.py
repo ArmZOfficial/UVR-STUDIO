@@ -47,6 +47,12 @@ except OSError:
 _ACTIVE_REQ_ID: int | None = None
 _ACTIVE_STAGE: str = "separating"
 _ACTIVE_DEVICE_LABEL: str = "GPU"
+_PROGRESS_RANGE: tuple[float, float] = (0.0, 100.0)
+
+
+def _scale_progress(raw_pct: float) -> float:
+    lo, hi = _PROGRESS_RANGE
+    return round(lo + (hi - lo) * max(0.0, min(100.0, raw_pct)) / 100.0, 1)
 
 
 class _TqdmProgressStderr:
@@ -64,9 +70,10 @@ class _TqdmProgressStderr:
             if (now - self._last_emit) >= 0.25:
                 m = re.search(r"(\d{1,3})%\|[^|]*\|\s*([^\r\n]+)", data)
                 if m:
-                    pct = float(m.group(1))
+                    raw_pct = float(m.group(1))
                     detail = m.group(2).strip()
                     stage = "downloading" if ("iB/s" in detail or "B/s" in detail) else _ACTIVE_STAGE
+                    pct = raw_pct if stage == "downloading" else _scale_progress(raw_pct)
                     self._last_emit = now
                     emit(
                         {
@@ -341,6 +348,7 @@ CURATED_PRESETS = [
     {
         "id": "vocal_mel_gabox_fv7",
         "name": "Vocal / Inst — Mel-RoFormer Gabox Fv7",
+        "short_tag": "Gabox Fv7",
         "category": "vocal_inst",
         "description": "Same default model as UVR Online (nextgen.uvronline.app) — full, clean instrumental",
         "model_filename": "mel_band_roformer_inst_gabox_fv7.ckpt",
@@ -348,8 +356,49 @@ CURATED_PRESETS = [
         "badge": "UVR ONLINE",
     },
     {
+        "id": "vocal_fv7_harmo_becruily",
+        "name": "Fv7 + Harmonies / Adlibs — Becruily Karaoke",
+        "short_tag": "Fv7+Becruily",
+        "category": "vocal_harmo",
+        "description": "2-stage pipeline: Gabox Fv7 (Vocal/Inst) -> Mel-RoFormer Karaoke Becruily (Lead + Harmonies/Adlibs + Instrumental)",
+        "model_filename": "chain:mel_band_roformer_inst_gabox_fv7.ckpt|mel_band_roformer_karaoke_becruily.ckpt",
+        "stems": ["Lead Vocals", "Harmonies", "Instrumental"],
+        "badge": "FV7 + ADLIBS PRO",
+    },
+    {
+        "id": "vocal_fv7_harmo_gabox",
+        "name": "Fv7 + Harmonies / Adlibs — Gabox Karaoke V2",
+        "short_tag": "Fv7+GaboxV2",
+        "category": "vocal_harmo",
+        "description": "2-stage pipeline: Gabox Fv7 -> Gabox Karaoke V2 — fast & clean Lead Vocals, Harmonies/Adlibs, Instrumental",
+        "model_filename": "chain:mel_band_roformer_inst_gabox_fv7.ckpt|mel_band_roformer_karaoke_gabox_v2.ckpt",
+        "stems": ["Lead Vocals", "Harmonies", "Instrumental"],
+        "badge": "FV7 + GABOX V2",
+    },
+    {
+        "id": "vocal_fv7_harmo_aufr33",
+        "name": "Fv7 + Harmonies / Adlibs — Aufr33 ViperX",
+        "short_tag": "Fv7+Aufr33",
+        "category": "vocal_harmo",
+        "description": "2-stage pipeline: Gabox Fv7 -> Aufr33/ViperX Karaoke (SDR 10.20) — rock-solid lead vocal isolation",
+        "model_filename": "chain:mel_band_roformer_inst_gabox_fv7.ckpt|mel_band_roformer_karaoke_aufr33_viperx_sdr_10.1956.ckpt",
+        "stems": ["Lead Vocals", "Harmonies", "Instrumental"],
+        "badge": "SDR 10.20",
+    },
+    {
+        "id": "vocal_karaoke_gabox_solo",
+        "name": "Lead / Harmonies Only — Gabox Karaoke V2",
+        "short_tag": "Karaoke GaboxV2",
+        "category": "vocal_harmo",
+        "description": "Single-pass Karaoke V2 — ideal for splitting an already-isolated Vocals/Acapella track into Lead + Harmonies/Adlibs",
+        "model_filename": "karaoke:mel_band_roformer_karaoke_gabox_v2.ckpt",
+        "stems": ["Lead Vocals", "Harmonies"],
+        "badge": "ACAPELLA ONLY",
+    },
+    {
         "id": "vocal_mel_gabox_flowers_v10",
         "name": "Vocal / Inst — Mel-RoFormer Gabox Flowers v10",
+        "short_tag": "Gabox Flowers v10",
         "category": "vocal_inst",
         "description": "UVR Online premium default — high fullness instrumental without vocal crossbleed",
         "model_filename": "mel_band_roformer_inst_gabox_flowers_v10.ckpt",
@@ -359,6 +408,7 @@ CURATED_PRESETS = [
     {
         "id": "vocal_bs_roformer",
         "name": "Vocal / Inst — BS-RoFormer (Best)",
+        "short_tag": "BS-RoFormer",
         "category": "vocal_inst",
         "description": "BS-RoFormer ViperX (SDR 12.97) — Gold-standard vocal & instrumental isolation",
         "model_filename": "model_bs_roformer_ep_317_sdr_12.9755.ckpt",
@@ -368,6 +418,7 @@ CURATED_PRESETS = [
     {
         "id": "vocal_ensemble_max",
         "name": "Vocal / Inst — Ensemble Max Quality",
+        "short_tag": "Ensemble Max",
         "category": "vocal_inst",
         "description": "BS-RoFormer 1297 + Revive v3e (avg_wave) — Cleanest bleed control + fullest vocal tone",
         "model_filename": "ensemble:model_bs_roformer_ep_317_sdr_12.9755.ckpt+bs_roformer_vocals_revive_v3e_unwa.ckpt",
@@ -377,6 +428,7 @@ CURATED_PRESETS = [
     {
         "id": "vocal_bs_revive_v3e",
         "name": "Vocal / Inst — BS-RoFormer Revive v3e",
+        "short_tag": "Revive v3e",
         "category": "vocal_inst",
         "description": "Unwa Revive v3e — Natural vocal fullness & airy top-end with clean instrumental",
         "model_filename": "bs_roformer_vocals_revive_v3e_unwa.ckpt",
@@ -386,6 +438,7 @@ CURATED_PRESETS = [
     {
         "id": "vocal_mel_bleedless",
         "name": "Vocal / Inst — Mel-Band Bleedless",
+        "short_tag": "Bleedless",
         "category": "vocal_inst",
         "description": "Mel-Band RoFormer Kim FT2 Bleedless — Minimal instrumental bleed in acapellas",
         "model_filename": "mel_band_roformer_kim_ft2_bleedless_unwa.ckpt",
@@ -395,6 +448,7 @@ CURATED_PRESETS = [
     {
         "id": "vocal_fast_onnx",
         "name": "Vocal / Inst — Fast ONNX (Kim Vocal 2)",
+        "short_tag": "Kim Vocal 2",
         "category": "vocal_inst",
         "description": "66 MB MDX-Net ONNX — Fits in X3D 3D V-Cache, 5-8x faster on AMD/Intel/Weak GPU/CPU",
         "model_filename": "Kim_Vocal_2.onnx",
@@ -404,6 +458,7 @@ CURATED_PRESETS = [
     {
         "id": "stems_6_bs_roformer_sw",
         "name": "6 Stems — BS-RoFormer SW (Best)",
+        "short_tag": "BS-RoFormer SW",
         "category": "stems",
         "description": "Vocals, Bass, Drums, Guitar, Piano, Other — Highest clarity 6-stem separation",
         "model_filename": "BS-Roformer-SW.ckpt",
@@ -413,6 +468,7 @@ CURATED_PRESETS = [
     {
         "id": "stems_4_htdemucs_ft",
         "name": "4 Stems — HTDemucs Fine-Tuned (HQ)",
+        "short_tag": "HTDemucs FT",
         "category": "stems",
         "description": "Vocals, Drums, Bass, Other — High-accuracy 4-bag Meta Hybrid Transformer Demucs v4",
         "model_filename": "htdemucs_ft.yaml",
@@ -422,6 +478,7 @@ CURATED_PRESETS = [
     {
         "id": "stems_4_htdemucs_fast",
         "name": "4 Stems — HTDemucs Fast",
+        "short_tag": "HTDemucs Fast",
         "category": "stems",
         "description": "Vocals, Drums, Bass, Other — 4x faster single-model Demucs for weak GPUs & laptops",
         "model_filename": "htdemucs.yaml",
@@ -431,6 +488,7 @@ CURATED_PRESETS = [
     {
         "id": "stems_6_htdemucs",
         "name": "6 Stems — HTDemucs 6s (Fast)",
+        "short_tag": "HTDemucs 6s",
         "category": "stems",
         "description": "Vocals, Drums, Bass, Guitar, Piano, Other — Fast 6-stem option",
         "model_filename": "htdemucs_6s.yaml",
@@ -478,6 +536,8 @@ class ProgressLogHandler(logging.Handler):
         if percent is None and (now - self.last_emit) < 0.25:
             return
         self.last_emit = now
+        if percent is not None and stage != "downloading":
+            percent = _scale_progress(percent)
 
         emit(
             {
@@ -657,7 +717,14 @@ class SeparationEngine:
         presets = []
         for p in CURATED_PRESETS:
             mf = p["model_filename"]
-            parts = mf[len("ensemble:"):].split("+") if mf.startswith("ensemble:") else [mf]
+            if mf.startswith("ensemble:"):
+                parts = mf[len("ensemble:"):].split("+")
+            elif mf.startswith("chain:"):
+                parts = mf[len("chain:"):].split("|")
+            elif mf.startswith("karaoke:"):
+                parts = [mf[len("karaoke:"):]]
+            else:
+                parts = [mf]
             paths = [self.models_dir / name for name in parts]
             custom_cfgs = [
                 self.models_dir / CUSTOM_MODELS[name]["config"]
@@ -706,6 +773,10 @@ class SeparationEngine:
             return {"warmed": False, "reason": f"device-{resolved_mode}"}
         if model_filename.startswith("ensemble:"):
             return {"warmed": False, "reason": "ensemble-skip"}
+        if model_filename.startswith("chain:"):
+            model_filename = model_filename[len("chain:"):].split("|", 1)[0]
+        elif model_filename.startswith("karaoke:"):
+            model_filename = model_filename[len("karaoke:"):]
         if not (self.models_dir / model_filename).exists():
             return {"warmed": False, "reason": "not-cached"}
         if (
@@ -785,144 +856,308 @@ class SeparationEngine:
         )
 
         # Attach progress log handler + active tqdm tracker
-        global _ACTIVE_REQ_ID, _ACTIVE_STAGE, _ACTIVE_DEVICE_LABEL
+        global _ACTIVE_REQ_ID, _ACTIVE_STAGE, _ACTIVE_DEVICE_LABEL, _PROGRESS_RANGE
         _ACTIVE_REQ_ID = req_id
         _ACTIVE_STAGE = "loading"
         _ACTIVE_DEVICE_LABEL = device_label
+        _PROGRESS_RANGE = (0.0, 100.0)
         sep_logger = logging.getLogger("audio_separator")
         handler = ProgressLogHandler(req_id)
         handler.setFormatter(logging.Formatter("%(message)s"))
         sep_logger.addHandler(handler)
 
         try:
-            is_ensemble = model_filename.startswith("ensemble:")
-            model_spec: str | list[str] = (
-                model_filename[len("ensemble:"):].split("+")
-                if is_ensemble
-                else model_filename
-            )
-            model_names = model_spec if isinstance(model_spec, list) else [model_spec]
-            if torch_backend == "cuda":
-                precision_mode = cuda_precision(model_names, gpu_name)
-            else:
-                # DirectML & CPU stay in safe FP32 to prevent NaN/driver issues
-                precision_mode = "fp32"
-            use_sf = output_format.upper() in ("WAV", "FLAC")
-            use_dml = torch_backend == "directml"
+            is_chain = model_filename.startswith("chain:")
+            is_karaoke_solo = model_filename.startswith("karaoke:")
 
-            def _run_with_precision(mode: str) -> list[str]:
-                global _ACTIVE_STAGE
-                need_reinit = (
-                    self.separator is None
-                    or self.loaded_format != output_format
-                    or self.loaded_precision_mode != mode
-                    or self.loaded_device_mode != resolved_mode
-                    or (is_ensemble != (isinstance(self.loaded_model, list)))
+            def _run_single_stage(
+                stage_model: str,
+                stage_input: Path,
+                stage_out_dir: Path,
+                stage_format: str,
+                stage_single_stem: str | None,
+                pct_range: tuple[float, float],
+                stage_label_prefix: str = "",
+            ) -> list[Path]:
+                global _ACTIVE_STAGE, _PROGRESS_RANGE
+                _PROGRESS_RANGE = pct_range
+                is_ensemble = stage_model.startswith("ensemble:")
+                model_spec: str | list[str] = (
+                    stage_model[len("ensemble:"):].split("+")
+                    if is_ensemble
+                    else stage_model
                 )
-                need_reload_model = need_reinit or (self.loaded_model != model_spec)
-
-                if need_reinit:
-                    if self.separator is not None:
-                        self.unload()
-                    extra_kwargs: dict[str, Any] = {}
-                    if resolved_mode == "hybrid":
-                        # Balanced VRAM footprint when running CPU + GPU cooperatively
-                        extra_kwargs["mdxc_params"] = {
-                            "segment_size": 256,
-                            "override_model_segment_size": False,
-                            "batch_size": 1,
-                            "overlap": None,
-                            "pitch_shift": 0,
-                        }
-                    self.separator = _build_separator(
-                        log_level=logging.INFO,
-                        model_file_dir=str(self.models_dir),
-                        output_dir=str(out_dir),
-                        output_format=output_format,
-                        output_single_stem=single_stem,
-                        normalization_threshold=0.99,
-                        sample_rate=sample_rate,
-                        use_autocast=(mode == "autocast"),
-                        use_native_fp16=(mode == "native_fp16"),
-                        use_directml=use_dml,
-                        use_soundfile=use_sf,
-                        ensemble_algorithm="avg_wave" if is_ensemble else None,
-                        **extra_kwargs,
-                    )
-                    self._apply_device_override(self.separator, torch_backend, resolved_mode)
-                    self.loaded_format = output_format
-                    self.loaded_output_dir = str(out_dir)
-                    self.loaded_precision_mode = mode
-                    self.loaded_device_mode = resolved_mode
-                    self.loaded_model = None
+                model_names = model_spec if isinstance(model_spec, list) else [model_spec]
+                if torch_backend == "cuda":
+                    precision_mode = cuda_precision(model_names, gpu_name)
                 else:
-                    # Keep model hot across different songs/folders, restore INFO logs
-                    self.separator.logger.setLevel(logging.INFO)
-                    self.separator.output_dir = str(out_dir)
-                    self.separator.output_single_stem = single_stem
-                    if getattr(self.separator, "model_instance", None) is not None:
-                        self.separator.model_instance.output_dir = str(out_dir)
-                        self.separator.model_instance.output_single_stem = single_stem
-                    self.loaded_output_dir = str(out_dir)
+                    precision_mode = "fp32"
+                use_sf = stage_format.upper() in ("WAV", "FLAC")
+                use_dml = torch_backend == "directml"
 
-                if need_reload_model:
-                    all_cached = all((self.models_dir / m).exists() for m in model_names)
-                    label = " + ".join(model_names) if is_ensemble else model_filename
+                def _exec(mode: str) -> list[str]:
+                    global _ACTIVE_STAGE
+                    need_reinit = (
+                        self.separator is None
+                        or self.loaded_format != stage_format
+                        or self.loaded_precision_mode != mode
+                        or self.loaded_device_mode != resolved_mode
+                        or (is_ensemble != (isinstance(self.loaded_model, list)))
+                    )
+                    need_reload_model = need_reinit or (self.loaded_model != model_spec)
+
+                    if need_reinit:
+                        if self.separator is not None:
+                            self.unload()
+                        extra_kwargs: dict[str, Any] = {}
+                        if resolved_mode == "hybrid":
+                            extra_kwargs["mdxc_params"] = {
+                                "segment_size": 256,
+                                "override_model_segment_size": False,
+                                "batch_size": 1,
+                                "overlap": None,
+                                "pitch_shift": 0,
+                            }
+                        self.separator = _build_separator(
+                            log_level=logging.INFO,
+                            model_file_dir=str(self.models_dir),
+                            output_dir=str(stage_out_dir),
+                            output_format=stage_format,
+                            output_single_stem=stage_single_stem,
+                            normalization_threshold=0.99,
+                            sample_rate=sample_rate,
+                            use_autocast=(mode == "autocast"),
+                            use_native_fp16=(mode == "native_fp16"),
+                            use_directml=use_dml,
+                            use_soundfile=use_sf,
+                            ensemble_algorithm="avg_wave" if is_ensemble else None,
+                            **extra_kwargs,
+                        )
+                        self._apply_device_override(self.separator, torch_backend, resolved_mode)
+                        self.loaded_format = stage_format
+                        self.loaded_output_dir = str(stage_out_dir)
+                        self.loaded_precision_mode = mode
+                        self.loaded_device_mode = resolved_mode
+                        self.loaded_model = None
+                    else:
+                        self.separator.logger.setLevel(logging.INFO)
+                        self.separator.output_dir = str(stage_out_dir)
+                        self.separator.output_single_stem = stage_single_stem
+                        if getattr(self.separator, "model_instance", None) is not None:
+                            self.separator.model_instance.output_dir = str(stage_out_dir)
+                            self.separator.model_instance.output_single_stem = stage_single_stem
+                        self.loaded_output_dir = str(stage_out_dir)
+
+                    if need_reload_model:
+                        all_cached = all((self.models_dir / m).exists() for m in model_names)
+                        label = " + ".join(model_names) if is_ensemble else stage_model
+                        emit(
+                            {
+                                "type": "progress",
+                                "id": req_id,
+                                "stage": "loading" if all_cached else "downloading",
+                                "percent": _scale_progress(12.0 if all_cached else 5.0),
+                                "message": (
+                                    f"{stage_label_prefix}Loading {label} on {device_label}..."
+                                    if all_cached
+                                    else f"{stage_label_prefix}Downloading model(s) {label} (first time only)..."
+                                ),
+                            }
+                        )
+                        _register_custom_models()
+                        ensure_custom_model_files(self.models_dir, model_names)
+                        self.separator.load_model(model_filename=model_spec)
+                        self.loaded_model = model_spec
+
+                    _ACTIVE_STAGE = "separating"
                     emit(
                         {
                             "type": "progress",
                             "id": req_id,
-                            "stage": "loading" if all_cached else "downloading",
-                            "percent": 15.0 if all_cached else 8.0,
+                            "stage": "separating",
+                            "percent": _scale_progress(25.0),
                             "message": (
-                                f"Loading {label} on {device_label}..."
-                                if all_cached
-                                else f"Downloading model(s) {label} (first time only)..."
+                                f"{stage_label_prefix}Running 2-model Ensemble on {stage_input.name} ({device_label})..."
+                                if is_ensemble
+                                else f"{stage_label_prefix}Separating {stage_input.name} on {device_label}..."
                             ),
                         }
                     )
-                    _register_custom_models()
-                    ensure_custom_model_files(self.models_dir, model_names)
-                    self.separator.load_model(model_filename=model_spec)
-                    self.loaded_model = model_spec
+                    return self.separator.separate(str(stage_input))
 
-                _ACTIVE_STAGE = "separating"
-                emit(
-                    {
-                        "type": "progress",
-                        "id": req_id,
-                        "stage": "separating",
-                        "percent": 30.0,
-                        "message": (
-                            f"Running 2-model Ensemble on {src.name} ({device_label})..."
-                            if is_ensemble
-                            else f"Separating {src.name} on {device_label}..."
-                        ),
-                    }
-                )
-                return self.separator.separate(str(src))
-
-            try:
-                output_files = _run_with_precision(precision_mode)
-            except (Exception, SystemExit) as exc:
-                # Retry once in safe FP32 if FP16/autocast produced NaN/Inf or a CUDA/model-load error
-                err_lower = str(exc).lower()
-                fp16_or_cuda = (
-                    isinstance(exc, SystemExit)
-                    or "non-finite" in err_lower
-                    or "nan" in err_lower
-                    or "cuda" in err_lower
-                    or "cudnn" in err_lower
-                    or "half" in err_lower
-                )
-                if torch_backend == "cuda" and precision_mode != "fp32" and fp16_or_cuda:
-                    sys.stderr.write(
-                        f"[worker] {precision_mode} failed ({exc}); retrying in FP32\n"
+                try:
+                    raw_files = _exec(precision_mode)
+                except (Exception, SystemExit) as exc:
+                    err_lower = str(exc).lower()
+                    fp16_or_cuda = (
+                        isinstance(exc, SystemExit)
+                        or "non-finite" in err_lower
+                        or "nan" in err_lower
+                        or "cuda" in err_lower
+                        or "cudnn" in err_lower
+                        or "half" in err_lower
                     )
+                    if torch_backend == "cuda" and precision_mode != "fp32" and fp16_or_cuda:
+                        sys.stderr.write(
+                            f"[worker] {precision_mode} failed ({exc}); retrying in FP32\n"
+                        )
+                        self.unload()
+                        raw_files = _exec("fp32")
+                    else:
+                        raise
+
+                resolved_paths: list[Path] = []
+                for f in raw_files:
+                    fp = Path(f)
+                    if not fp.is_absolute():
+                        fp = stage_out_dir / fp
+                    resolved_paths.append(fp)
+                return resolved_paths
+
+            def _safe_target_path(base_stem: str, tag: str, model_tag: str, ext: str) -> Path:
+                clean_base = re.sub(r'[<>:"/\\|?*]', "_", base_stem).strip(". ") or "track"
+                suffix = f"_({tag})_{model_tag}{ext}"
+                budget = max(12, 232 - len(str(out_dir)) - len(suffix))
+                if len(clean_base) > budget:
+                    clean_base = clean_base[:budget].rstrip("_. ") or "track"
+                return out_dir / f"{clean_base}{suffix}"
+
+            def _transcode_mp3(src_wav: Path, dst_mp3: Path) -> None:
+                import subprocess
+                ffmpeg_bin = os.environ.get("FFMPEG_BINARY") or "ffmpeg"
+                subprocess.run(
+                    [ffmpeg_bin, "-y", "-v", "error", "-i", str(src_wav), "-b:a", "320k", str(dst_mp3)],
+                    check=True,
+                )
+
+            stems: list[dict[str, Any]] = []
+
+            if is_chain:
+                stage1_model, stage2_model = model_filename[len("chain:"):].split("|", 1)
+                tmp_dir = Path(tempfile.mkdtemp(prefix=".utwo_chain_", dir=str(out_dir)))
+                try:
+                    # Pass 1: Vocal / Instrumental separation (lossless WAV if final format is MP3 so Pass 2 gets full quality)
+                    s1_fmt = "WAV" if output_format.upper() == "MP3" else output_format
+                    s1_files = _run_single_stage(
+                        stage_model=stage1_model,
+                        stage_input=src,
+                        stage_out_dir=tmp_dir,
+                        stage_format=s1_fmt,
+                        stage_single_stem=None,
+                        pct_range=(6.0, 50.0),
+                        stage_label_prefix="[1/2] ",
+                    )
+                    s1_vocals: Path | None = None
+                    s1_inst: Path | None = None
+                    for fp in s1_files:
+                        sn = infer_stem_name(fp.name)
+                        if sn == "Vocals":
+                            s1_vocals = fp
+                        elif sn == "Instrumental":
+                            s1_inst = fp
+                    if s1_vocals is None or not s1_vocals.exists():
+                        raise RuntimeError("Stage 1 did not produce a Vocals stem for harmony separation.")
+
+                    # Move/encode Stage 1 Instrumental to final output directory
+                    final_ext = f".{output_format.lower()}"
+                    s1_tag = Path(stage1_model).stem[:28]
+                    s2_tag = Path(stage2_model).stem[:28]
+                    if s1_inst is not None and s1_inst.exists():
+                        dst_inst = _safe_target_path(src.stem, "Instrumental", s1_tag, final_ext)
+                        if output_format.upper() == "MP3" and s1_inst.suffix.lower() != ".mp3":
+                            _transcode_mp3(s1_inst, dst_inst)
+                        else:
+                            shutil.move(str(s1_inst), str(dst_inst))
+                        stems.append(
+                            {
+                                "name": "Instrumental",
+                                "filename": dst_inst.name,
+                                "path": str(dst_inst.resolve()),
+                                "size_bytes": dst_inst.stat().st_size if dst_inst.exists() else 0,
+                            }
+                        )
+
+                    # Free Stage 1 model before loading Stage 2 Karaoke RoFormer (prevents VRAM OOM on 8-12GB GPUs)
                     self.unload()
-                    output_files = _run_with_precision("fp32")
-                else:
-                    raise
+
+                    # Pass 2: Split Stage 1 Vocals -> Lead Vocals + Harmonies / Adlibs
+                    s2_tmp = tmp_dir / "s2"
+                    s2_tmp.mkdir(parents=True, exist_ok=True)
+                    s2_files = _run_single_stage(
+                        stage_model=stage2_model,
+                        stage_input=s1_vocals,
+                        stage_out_dir=s2_tmp,
+                        stage_format=output_format,
+                        stage_single_stem=None,
+                        pct_range=(52.0, 96.0),
+                        stage_label_prefix="[2/2] ",
+                    )
+                    for fp in s2_files:
+                        raw_stem = infer_stem_name(fp.name)
+                        if raw_stem == "Vocals":
+                            mapped_name = "Lead Vocals"
+                        else:
+                            mapped_name = "Harmonies"
+                        dst = _safe_target_path(src.stem, mapped_name, s2_tag, fp.suffix or final_ext)
+                        shutil.move(str(fp), str(dst))
+                        stems.append(
+                            {
+                                "name": mapped_name,
+                                "filename": dst.name,
+                                "path": str(dst.resolve()),
+                                "size_bytes": dst.stat().st_size if dst.exists() else 0,
+                            }
+                        )
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+            elif is_karaoke_solo:
+                actual_model = model_filename[len("karaoke:"):]
+                tmp_dir = Path(tempfile.mkdtemp(prefix=".utwo_kara_", dir=str(out_dir)))
+                try:
+                    k_files = _run_single_stage(
+                        stage_model=actual_model,
+                        stage_input=src,
+                        stage_out_dir=tmp_dir,
+                        stage_format=output_format,
+                        stage_single_stem=single_stem,
+                        pct_range=(5.0, 96.0),
+                    )
+                    k_tag = Path(actual_model).stem[:28]
+                    final_ext = f".{output_format.lower()}"
+                    for fp in k_files:
+                        raw_stem = infer_stem_name(fp.name)
+                        mapped_name = "Lead Vocals" if raw_stem == "Vocals" else "Harmonies"
+                        dst = _safe_target_path(src.stem, mapped_name, k_tag, fp.suffix or final_ext)
+                        shutil.move(str(fp), str(dst))
+                        stems.append(
+                            {
+                                "name": mapped_name,
+                                "filename": dst.name,
+                                "path": str(dst.resolve()),
+                                "size_bytes": dst.stat().st_size if dst.exists() else 0,
+                            }
+                        )
+                finally:
+                    shutil.rmtree(tmp_dir, ignore_errors=True)
+            else:
+                output_paths = _run_single_stage(
+                    stage_model=model_filename,
+                    stage_input=src,
+                    stage_out_dir=out_dir,
+                    stage_format=output_format,
+                    stage_single_stem=single_stem,
+                    pct_range=(5.0, 96.0),
+                )
+                for fpath in output_paths:
+                    stem_name = infer_stem_name(fpath.name)
+                    stems.append(
+                        {
+                            "name": stem_name,
+                            "filename": fpath.name,
+                            "path": str(fpath.resolve()),
+                            "size_bytes": fpath.stat().st_size if fpath.exists() else 0,
+                        }
+                    )
 
             # In Hybrid (CPU + GPU) mode, keep GPU VRAM tidy after separation finishes
             if resolved_mode == "hybrid" and torch_backend == "cuda":
@@ -931,32 +1166,54 @@ class SeparationEngine:
 
             elapsed = round(time.perf_counter() - t0, 2)
 
-            stems = []
-            for f in output_files:
-                fpath = Path(f)
-                if not fpath.is_absolute():
-                    fpath = out_dir / fpath
-                stem_name = infer_stem_name(fpath.name)
-                stems.append(
-                    {
-                        "name": stem_name,
-                        "filename": fpath.name,
-                        "path": str(fpath.resolve()),
-                        "size_bytes": fpath.stat().st_size if fpath.exists() else 0,
-                    }
-                )
-
-            # Sort stems nicely: Vocals first, Instrumental second, then Drums/Bass/Guitar/Piano/Other
+            # Sort stems nicely: Lead Vocals, Harmonies, Vocals, Instrumental, Drums, Bass, Guitar, Piano, Other
             order = {
-                "Vocals": 0,
-                "Instrumental": 1,
-                "Drums": 2,
-                "Bass": 3,
-                "Guitar": 4,
-                "Piano": 5,
-                "Other": 6,
+                "Lead Vocals": 0,
+                "Harmonies": 1,
+                "Vocals": 2,
+                "Instrumental": 3,
+                "Drums": 4,
+                "Bass": 5,
+                "Guitar": 6,
+                "Piano": 7,
+                "Other": 8,
             }
             stems.sort(key=lambda s: (order.get(s["name"], 99), s["name"]))
+
+            # Analyze Key, BPM & Time Signature from the separated stems so we can embed them
+            # cleanly into the organized output filenames before handing stems back to the UI.
+            analysis: dict[str, Any] | None = None
+            try:
+                _PROGRESS_RANGE = (0.0, 100.0)
+                emit(
+                    {
+                        "type": "progress",
+                        "id": req_id,
+                        "stage": "analyzing",
+                        "percent": 97.0,
+                        "message": "Analyzing Key, BPM & Time Signature...",
+                    }
+                )
+                worker_dir = str(Path(__file__).resolve().parent)
+                if worker_dir not in sys.path:
+                    sys.path.insert(0, worker_dir)
+                import music_analysis
+
+                analysis = music_analysis.analyze_stems(stems=stems, fallback_path=str(src))
+            except Exception as exc:
+                sys.stderr.write(f"[worker] music analysis warning: {exc}\n")
+
+            # Rename separated stems into clean, DAW-ready filenames:
+            #   <Song> [<BPM>BPM <Key> <TimeSig>] - <Stem> (<ModelTag>).<ext>
+            stems = organize_stem_filenames(
+                stems=stems,
+                song_stem=src.stem,
+                model_filename=model_filename,
+                out_dir=out_dir,
+                analysis=analysis,
+            )
+
+            elapsed = round(time.perf_counter() - t0, 2)
 
             emit(
                 {
@@ -970,6 +1227,7 @@ class SeparationEngine:
 
             return {
                 "stems": stems,
+                "analysis": analysis,
                 "elapsed_sec": elapsed,
                 "output_dir": str(out_dir.resolve()),
                 "model_filename": model_filename,
@@ -977,13 +1235,133 @@ class SeparationEngine:
             }
         finally:
             _ACTIVE_REQ_ID = None
+            _PROGRESS_RANGE = (0.0, 100.0)
             sep_logger.removeHandler(handler)
+
+
+def short_model_tag(model_filename: str) -> str:
+    """Return a clean, compact human-readable model tag for organized output filenames."""
+    for p in CURATED_PRESETS:
+        if p.get("model_filename") == model_filename and p.get("short_tag"):
+            return str(p["short_tag"])
+    raw = model_filename
+    for prefix in ("chain:", "ensemble:", "karaoke:"):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+    parts = re.split(r"[|+]", raw)
+    cleaned_parts = [re.sub(r"[_]+", " ", Path(pt).stem).strip() for pt in parts if pt.strip()]
+    tag = "+".join(cleaned_parts) or "UVR"
+    tag = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "", tag).strip(". ")
+    return tag[:26].strip() or "UVR"
+
+
+def _sanitize_filename_piece(text: str) -> str:
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", text)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip(" .")
+    return cleaned
+
+
+def _format_music_meta_tag(analysis: dict[str, Any] | None) -> str:
+    """Format '[131BPM C#m 4-4]' (Windows-safe) from music_analysis output, or '' if unavailable."""
+    if not analysis:
+        return ""
+    parts: list[str] = []
+    bpm = analysis.get("bpm")
+    if isinstance(bpm, (int, float)) and bpm > 0:
+        bpm_str = str(int(round(bpm))) if abs(bpm - round(bpm)) < 0.05 else f"{bpm:.1f}"
+        parts.append(f"{bpm_str}BPM")
+    key_short = str(analysis.get("key_short") or "").strip()
+    if key_short and key_short not in ("—", "-", "Unknown"):
+        parts.append(_sanitize_filename_piece(key_short))
+    ts = str(analysis.get("time_signature") or "").strip()
+    if ts:
+        # '/' is illegal in Windows filenames; use '-' (e.g., 4/4 -> 4-4, 6/8 -> 6-8)
+        parts.append(_sanitize_filename_piece(ts.replace("/", "-")))
+    return f"[{' '.join(parts)}]" if parts else ""
+
+
+def organize_stem_filenames(
+    stems: list[dict[str, Any]],
+    song_stem: str,
+    model_filename: str,
+    out_dir: Path,
+    analysis: dict[str, Any] | None = None,
+) -> list[dict[str, Any]]:
+    """
+    Rename separated stem files into a neat, uniform studio convention:
+      <Song> [<BPM>BPM <Key> <TimeSig>] - <Stem> (<ModelTag>).<ext>
+    Respects Windows MAX_PATH (260 chars) and preserves Thai/Unicode characters.
+    """
+    model_tag = _sanitize_filename_piece(short_model_tag(model_filename)) or "UVR"
+    meta_tag = _format_music_meta_tag(analysis)
+    base_song = _sanitize_filename_piece(song_stem) or "track"
+    used_targets: set[str] = set()
+    updated: list[dict[str, Any]] = []
+
+    for s in stems:
+        src_path = Path(s["path"])
+        if not src_path.exists():
+            updated.append(s)
+            continue
+
+        ext = src_path.suffix or ".wav"
+        stem_label = _sanitize_filename_piece(str(s.get("name") or "Stem")) or "Stem"
+        suffix = (
+            f" {meta_tag} - {stem_label} ({model_tag}){ext}"
+            if meta_tag
+            else f" - {stem_label} ({model_tag}){ext}"
+        )
+
+        # Keep full path comfortably below Windows MAX_PATH (260 chars)
+        max_name = max(40, 240 - len(str(out_dir)) - 1)
+        song_budget = max(8, max_name - len(suffix))
+        trimmed_song = base_song[:song_budget].rstrip(" ._-") or "track"
+        candidate_name = f"{trimmed_song}{suffix}"
+
+        # Deduplicate if two stems ever share the same label
+        if candidate_name.lower() in used_targets:
+            idx = 2
+            while True:
+                alt = f"{trimmed_song} {meta_tag} - {stem_label} {idx} ({model_tag}){ext}" if meta_tag else f"{trimmed_song} - {stem_label} {idx} ({model_tag}){ext}"
+                if alt.lower() not in used_targets:
+                    candidate_name = alt
+                    break
+                idx += 1
+        used_targets.add(candidate_name.lower())
+
+        dst_path = out_dir / candidate_name
+        try:
+            if src_path.resolve() != dst_path.resolve():
+                os.replace(str(src_path), str(dst_path))
+            final_path = dst_path
+        except OSError as exc:
+            sys.stderr.write(f"[worker] stem rename warning ({src_path.name} -> {dst_path.name}): {exc}\n")
+            final_path = src_path
+
+        updated.append(
+            {
+                **s,
+                "filename": final_path.name,
+                "path": str(final_path.resolve()),
+                "size_bytes": final_path.stat().st_size if final_path.exists() else s.get("size_bytes", 0),
+            }
+        )
+
+    return updated
 
 
 def infer_stem_name(filename: str) -> str:
     """Extract clean stem label from audio-separator output filename like 'song_(Vocals)_model.wav'."""
     matches = re.findall(r"\(([^()]+)\)", filename)
     known = {
+        "lead vocals": "Lead Vocals",
+        "lead_vocals": "Lead Vocals",
+        "lead": "Lead Vocals",
+        "harmonies": "Harmonies",
+        "backing vocals": "Harmonies",
+        "backing_vocals": "Harmonies",
+        "backing": "Harmonies",
+        "adlibs": "Harmonies",
         "vocals": "Vocals",
         "vocal": "Vocals",
         "instrumental": "Instrumental",
