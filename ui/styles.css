@@ -455,6 +455,31 @@ html, body {
   margin-top: 2px;
 }
 
+.btn-cancel {
+  justify-content: center;
+  border-color: rgba(255, 138, 128, 0.24);
+  color: var(--fg-2);
+}
+
+.btn-cancel:hover:not(:disabled) {
+  background: rgba(255, 138, 128, 0.12);
+  border-color: rgba(255, 138, 128, 0.45);
+  color: var(--bad);
+}
+
+#btn-cancel {
+  width: 100%;
+  min-height: 40px;
+  margin-top: 2px;
+}
+
+.proc-cancel {
+  align-self: center;
+  min-height: 38px;
+  padding: 0 22px;
+  margin-top: 8px;
+}
+
 .done-line {
   display: flex;
   align-items: center;

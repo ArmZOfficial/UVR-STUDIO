@@ -1,6 +1,6 @@
 [package]
 name = "utwo-uvr"
-version = "0.1.5"
+version = "0.1.6"
 description = "UTWO UVR Studio — High-speed local AI stem separator (Rust + CUDA)"
 authors = ["UTWO"]
 edition = "2021"

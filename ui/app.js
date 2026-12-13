@@ -96,6 +96,7 @@ const state = {
   availableDevices: ["cuda", "hybrid", "cpu"],
   inputFile: null, // AudioInfo
   isSeparating: false,
+  isCancelling: false,
   hasSeparated: false,
   lastStemCount: 0,
   jobOutputDir: null,
@@ -187,6 +188,10 @@ const el = {
   progressPct: document.getElementById("progress-pct"),
   progressFill: document.getElementById("progress-fill"),
   progressMsg: document.getElementById("progress-msg"),
+  btnCancel: document.getElementById("btn-cancel"),
+  btnCancelText: document.getElementById("btn-cancel-text"),
+  btnCancelStage: document.getElementById("btn-cancel-stage"),
+  btnCancelStageText: document.getElementById("btn-cancel-stage-text"),
 
   transportBar: document.getElementById("transport-bar"),
   transportRight: document.getElementById("transport-right"),
@@ -597,6 +602,16 @@ function updateSidebarState() {
   }
   el.progressBox.classList.toggle("hidden", !busy);
   el.progressPct.classList.toggle("hidden", !busy);
+  if (el.btnCancel) {
+    el.btnCancel.classList.toggle("hidden", !busy);
+    el.btnCancel.disabled = !busy || state.isCancelling;
+  }
+  if (el.btnCancelStage) {
+    el.btnCancelStage.disabled = !busy || state.isCancelling;
+  }
+  const cancelLabel = state.isCancelling ? t("action.cancelling") : t("action.cancel");
+  if (el.btnCancelText) el.btnCancelText.textContent = cancelLabel;
+  if (el.btnCancelStageText) el.btnCancelStageText.textContent = cancelLabel;
 
   // Transport bar & right stage visibility
   const showTransport = busy || state.stems.length > 0;
@@ -823,6 +838,7 @@ async function runSeparation() {
 
   stopPlayback();
   state.isSeparating = true;
+  state.isCancelling = false;
   state.musicAnalysis = null;
   state.isAnalyzingMusic = false;
   state._analysisToken += 1;
@@ -845,6 +861,8 @@ async function runSeparation() {
         device_mode: getEffectiveDeviceMode(),
       },
     });
+
+    if (state.isCancelling) return;
 
     state.jobOutputDir = res.output_dir;
     setProgressUI(98, t("action.separating"));
@@ -869,10 +887,31 @@ async function runSeparation() {
     // Refresh cached model status after analysis finishes so worker commands never contend
     analysisPromise.finally(() => initSystem());
   } catch (err) {
-    toast(t("toast.error", { msg: err }), "err");
+    const wasCancelled =
+      state.isCancelling || String(err || "").toLowerCase().includes("cancelled");
+    if (wasCancelled) {
+      toast(t("toast.cancelled"), "info");
+      // Quietly warm up a fresh worker so the next separation starts cleanly
+      state._warmedOnce = false;
+      initSystem();
+    } else {
+      toast(t("toast.error", { msg: err }), "err");
+    }
   } finally {
     state.isSeparating = false;
+    state.isCancelling = false;
     updateSidebarState();
+  }
+}
+
+async function cancelSeparation() {
+  if (!state.isSeparating || state.isCancelling) return;
+  state.isCancelling = true;
+  updateSidebarState();
+  try {
+    await invoke("cancel_separation");
+  } catch (err) {
+    console.warn("[cancel] error:", err);
   }
 }
 
@@ -1694,6 +1733,8 @@ el.dropzone.addEventListener("keydown", (e) => {
 });
 el.emptyDropBtn.addEventListener("click", openFileDialog);
 el.btnSeparate.addEventListener("click", runSeparation);
+el.btnCancel?.addEventListener("click", cancelSeparation);
+el.btnCancelStage?.addEventListener("click", cancelSeparation);
 
 el.btnPlay.addEventListener("click", () => {
   if (state.isPlaying) pausePlayback();

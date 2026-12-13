@@ -15,6 +15,7 @@ use tokio::sync::{oneshot, Mutex};
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 const CRASH_PREFIX: &str = "CUDA worker terminated unexpectedly";
+pub const CANCELLED_ERR: &str = "Separation cancelled";
 const STDERR_TAIL_LINES: usize = 80;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -34,6 +35,8 @@ pub struct WorkerManager {
     next_id: AtomicU64,
     /// After a native crash the worker restarts with UTWO_SAFE_GPU=1 (FP32, no cuDNN tuning).
     safe_gpu: AtomicBool,
+    /// Set when the user explicitly clicks Cancel so worker termination is not treated as a crash.
+    cancelling: Arc<AtomicBool>,
 }
 
 impl WorkerManager {
@@ -46,6 +49,7 @@ impl WorkerManager {
             pending: Arc::new(Mutex::new(HashMap::new())),
             next_id: AtomicU64::new(1),
             safe_gpu: AtomicBool::new(false),
+            cancelling: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -139,10 +143,14 @@ impl WorkerManager {
             }
         });
 
+        // Clear any leftover cancelling flag before spawning a fresh worker
+        self.cancelling.store(false, Ordering::SeqCst);
+
         // Stdout reader task (JSON-lines protocol)
         let child_arc = Arc::clone(&self.child);
         let crash_log = self.project_root.join("worker-crash.log");
         let pending_clone = Arc::clone(&self.pending);
+        let cancelling_out = Arc::clone(&self.cancelling);
         let app_clone = app.clone();
         let ready_tx_out = Arc::clone(&ready_tx);
         tokio::spawn(async move {
@@ -197,7 +205,19 @@ impl WorkerManager {
                 }
             }
 
-            // Worker closed — collect why, then fail any pending calls
+            // Worker closed — if cancelled by user, exit quietly without writing a crash log
+            if cancelling_out.swap(false, Ordering::SeqCst) {
+                if let Some(tx) = ready_tx_out.lock().await.take() {
+                    let _ = tx.send(Err(CANCELLED_ERR.to_string()));
+                }
+                let mut map = pending_clone.lock().await;
+                for (_, tx) in map.drain() {
+                    let _ = tx.send(Err(CANCELLED_ERR.to_string()));
+                }
+                return;
+            }
+
+            // Worker closed unexpectedly — collect why, then fail any pending calls
             let _ = tokio::time::timeout(Duration::from_secs(3), stderr_task).await;
             let exit_code = {
                 let mut guard = child_arc.lock().await;
@@ -290,7 +310,25 @@ impl WorkerManager {
             .map_err(|_| "Worker dropped response channel".to_string())?
     }
 
+    /// Immediately cancels any running separation/download by terminating the worker cleanly
+    /// without logging a crash or triggering safe-GPU retry.
+    pub async fn cancel(&self) {
+        self.cancelling.store(true, Ordering::SeqCst);
+        {
+            let mut map = self.pending.lock().await;
+            for (_, tx) in map.drain() {
+                let _ = tx.send(Err(CANCELLED_ERR.to_string()));
+            }
+        }
+        if let Some(mut child) = self.child.lock().await.take() {
+            let _ = child.kill().await;
+            let _ = tokio::time::timeout(Duration::from_secs(2), child.wait()).await;
+        }
+        *self.stdin.lock().await = None;
+    }
+
     pub async fn shutdown(&self) {
+        self.cancelling.store(true, Ordering::SeqCst);
         if let Some(mut child) = self.child.lock().await.take() {
             let _ = child.kill().await;
         }

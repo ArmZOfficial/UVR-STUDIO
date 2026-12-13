@@ -15,6 +15,7 @@ use worker::WorkerManager;
 struct AppState {
     worker: Arc<WorkerManager>,
     project_root: PathBuf,
+    active_job_dir: Arc<tokio::sync::Mutex<Option<PathBuf>>>,
 }
 
 #[derive(Debug, Serialize)]
@@ -194,7 +195,8 @@ async fn separate_track(
     std::fs::create_dir_all(&job_out)
         .map_err(|e| format!("Failed creating output folder: {e}"))?;
 
-    state
+    *state.active_job_dir.lock().await = Some(job_out.clone());
+    let result = state
         .worker
         .request(
             &app,
@@ -209,7 +211,39 @@ async fn separate_track(
                 "device_mode": req.device_mode.unwrap_or_else(|| "auto".to_string())
             }),
         )
-        .await
+        .await;
+    *state.active_job_dir.lock().await = None;
+    result
+}
+
+#[tauri::command]
+async fn cancel_separation(state: State<'_, AppState>) -> Result<Value, String> {
+    state.worker.cancel().await;
+
+    // Best-effort cleanup of temp chain/karaoke dirs & interrupted .part model downloads
+    if let Some(job_dir) = state.active_job_dir.lock().await.take() {
+        if let Ok(entries) = std::fs::read_dir(&job_dir) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().to_string();
+                if name.starts_with(".utwo_chain_") || name.starts_with(".utwo_kara_") {
+                    let _ = std::fs::remove_dir_all(entry.path());
+                } else if name.starts_with('.') && entry.path().is_file() {
+                    let _ = std::fs::remove_file(entry.path());
+                }
+            }
+        }
+    }
+    let models_dir = state.project_root.join("models");
+    if let Ok(entries) = std::fs::read_dir(&models_dir) {
+        for entry in entries.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.ends_with(".part") && entry.path().is_file() {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+
+    Ok(json!({ "cancelled": true }))
 }
 
 #[tauri::command]
@@ -324,6 +358,7 @@ pub fn run() {
         .manage(AppState {
             worker: worker_mgr,
             project_root,
+            active_job_dir: Arc::new(tokio::sync::Mutex::new(None)),
         })
         // High-speed local audio streaming protocol for Web Audio API mixer (`http://stem.localhost/audio?path=...`)
         .register_uri_scheme_protocol("stem", |_ctx, request| {
@@ -367,6 +402,7 @@ pub fn run() {
             probe_audio_file,
             compute_waveform,
             separate_track,
+            cancel_separation,
             analyze_music,
             warmup_model,
             unload_vram,
