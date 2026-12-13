@@ -60,20 +60,9 @@ impl WorkerManager {
             }
         }
 
-        let python_exe = self
-            .project_root
-            .join("worker")
-            .join(".venv")
-            .join("Scripts")
-            .join("python.exe");
+        let venv_dir = self.project_root.join("worker").join(".venv");
         let worker_script = self.project_root.join("worker").join("worker.py");
-
-        if !python_exe.exists() {
-            return Err(format!(
-                "AI engine not installed yet (missing {}). Open \"UVR Studio - Set up AI engine\" from the Start menu or run setup.bat.",
-                python_exe.display()
-            ));
-        }
+        let resolved_py = resolve_worker_python(&venv_dir)?;
         if !worker_script.exists() {
             return Err(format!(
                 "Worker script missing at {}",
@@ -81,7 +70,7 @@ impl WorkerManager {
             ));
         }
 
-        let mut cmd = Command::new(&python_exe);
+        let mut cmd = Command::new(&resolved_py.executable);
         cmd.arg("-u")
             .arg(&worker_script)
             .current_dir(self.project_root.join("worker"))
@@ -92,7 +81,11 @@ impl WorkerManager {
             // UTF-8 everywhere (pipes, open(), subprocess) regardless of the Windows locale
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8:backslashreplace")
+            .env("VIRTUAL_ENV", &venv_dir)
             .kill_on_drop(true);
+        if let Some(site_pkgs) = &resolved_py.pythonpath {
+            cmd.env("PYTHONPATH", site_pkgs);
+        }
         if self.safe_gpu.load(Ordering::SeqCst) {
             cmd.env("UTWO_SAFE_GPU", "1");
         }
@@ -373,6 +366,129 @@ fn crash_detail(exit_code: Option<i32>, tail: &[String], log_path: &Path) -> Str
         out.push_str(&format!(" — log: {}", lp.display()));
     }
     out
+}
+
+struct ResolvedPython {
+    executable: PathBuf,
+    pythonpath: Option<PathBuf>,
+}
+
+/// Resolve the worker Python executable, automatically falling back to a matching
+/// uv-managed CPython install if `worker/.venv` was created under a different Windows user profile
+/// (where uv's hardcoded trampoline path no longer exists).
+fn resolve_worker_python(venv_dir: &Path) -> Result<ResolvedPython, String> {
+    let venv_py = venv_dir.join("Scripts").join("python.exe");
+    let site_pkgs = venv_dir.join("Lib").join("site-packages");
+    let cfg_path = venv_dir.join("pyvenv.cfg");
+
+    let cfg_text = std::fs::read_to_string(&cfg_path).unwrap_or_default();
+    let cfg_home = cfg_text.lines().find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        if k.trim().eq_ignore_ascii_case("home") {
+            Some(PathBuf::from(v.trim()))
+        } else {
+            None
+        }
+    });
+    let cfg_ver = cfg_text.lines().find_map(|l| {
+        let (k, v) = l.split_once('=')?;
+        if k.trim().eq_ignore_ascii_case("version_info") {
+            Some(v.trim().to_string())
+        } else {
+            None
+        }
+    });
+
+    // Normal case: venv python exists AND its base `home\python.exe` exists.
+    if venv_py.is_file() {
+        let home_ok = cfg_home
+            .as_ref()
+            .map(|h| h.join("python.exe").is_file())
+            .unwrap_or(true);
+        if home_ok {
+            return Ok(ResolvedPython {
+                executable: venv_py,
+                pythonpath: None,
+            });
+        }
+    }
+
+    // Relocated / cross-profile venv fallback: locate matching uv-managed CPython in %APPDATA%\uv\python
+    if site_pkgs.is_dir() {
+        if let Some(base_home) = find_uv_python_home(cfg_ver.as_deref()) {
+            let base_py = base_home.join("python.exe");
+            // Best-effort repair of pyvenv.cfg & standard venvlauncher so CLI tools work too
+            if cfg_path.is_file() && !cfg_text.is_empty() {
+                let repaired: String = cfg_text
+                    .lines()
+                    .map(|l| {
+                        if l.split_once('=')
+                            .map(|(k, _)| k.trim().eq_ignore_ascii_case("home"))
+                            .unwrap_or(false)
+                        {
+                            format!("home = {}", base_home.display())
+                        } else {
+                            l.to_string()
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("\r\n");
+                let _ = std::fs::write(&cfg_path, repaired);
+                let launcher = base_home.join("Lib").join("venv").join("scripts").join("nt").join("python.exe");
+                if launcher.is_file() && std::fs::copy(&launcher, &venv_py).is_ok() {
+                    return Ok(ResolvedPython {
+                        executable: venv_py,
+                        pythonpath: None,
+                    });
+                }
+            }
+            return Ok(ResolvedPython {
+                executable: base_py,
+                pythonpath: Some(site_pkgs),
+            });
+        }
+    }
+
+    if venv_py.is_file() {
+        return Ok(ResolvedPython {
+            executable: venv_py,
+            pythonpath: None,
+        });
+    }
+
+    Err(format!(
+        "AI engine not installed yet (missing {}). Open \"UVR Studio - Set up AI engine\" from the Start menu or run setup.bat.",
+        venv_py.display()
+    ))
+}
+
+fn find_uv_python_home(version_hint: Option<&str>) -> Option<PathBuf> {
+    let appdata = std::env::var_os("APPDATA")?;
+    let uv_py_dir = PathBuf::from(appdata).join("uv").join("python");
+    let entries = std::fs::read_dir(&uv_py_dir).ok()?;
+
+    let major_minor = version_hint
+        .and_then(|v| {
+            let mut parts = v.split('.');
+            Some(format!("{}.{}", parts.next()?, parts.next()?))
+        })
+        .unwrap_or_else(|| "3.11".to_string());
+
+    let mut fallback: Option<PathBuf> = None;
+    for entry in entries.flatten() {
+        let p = entry.path();
+        if !p.is_dir() || !p.join("python.exe").is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_ascii_lowercase();
+        if name.starts_with(&format!("cpython-{major_minor}")) {
+            return Some(p);
+        }
+        if fallback.is_none() && name.starts_with("cpython-3.1") {
+            fallback = Some(p);
+        }
+    }
+    fallback
 }
 
 #[cfg(test)]

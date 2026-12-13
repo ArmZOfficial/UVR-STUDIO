@@ -44,6 +44,16 @@
 
         <!-- More Options Popover -->
         <div id="more-menu" class="glass pop more-menu hidden" role="menu">
+          <div class="menu-device">
+            <span class="menu-device-head" data-i18n="device.label">อุปกรณ์ประมวลผล</span>
+            <div id="menu-device-selector" class="seg seg-device" role="group" data-i18n-aria="device.label" aria-label="อุปกรณ์ประมวลผล">
+              <button type="button" data-device="cuda" aria-pressed="true" data-i18n="device.cuda">CUDA</button>
+              <button type="button" data-device="hybrid" aria-pressed="false" data-i18n="device.hybrid">CPU + GPU</button>
+              <button type="button" data-device="cpu" aria-pressed="false" data-i18n="device.cpu">CPU</button>
+            </div>
+            <p id="menu-device-hint" class="device-hint" data-i18n="device.hint.cuda">ใช้การ์ดจอ NVIDIA (CUDA) เต็มกำลัง เร็วที่สุด</p>
+          </div>
+
           <label class="menu-speed">
             <span class="menu-speed-head">
               <span data-i18n="menu.speed">ความเร็วตอนฟัง</span>
@@ -140,6 +150,14 @@
               <button type="button" data-quality="best" aria-pressed="true" data-i18n="quality.best">ดีที่สุด (แนะนำ)</button>
               <button type="button" data-quality="fast" aria-pressed="false" data-i18n="quality.fast" data-i18n-title="quality.fast.title">เร็ว</button>
             </div>
+
+            <div class="quality-label" data-i18n="device.label">อุปกรณ์ประมวลผล</div>
+            <div id="device-selector" class="seg seg-device" role="group" data-i18n-aria="device.label" aria-label="อุปกรณ์ประมวลผล">
+              <button type="button" data-device="cuda" aria-pressed="true" data-i18n="device.cuda">CUDA</button>
+              <button type="button" data-device="hybrid" aria-pressed="false" data-i18n="device.hybrid">CPU + GPU</button>
+              <button type="button" data-device="cpu" aria-pressed="false" data-i18n="device.cpu">CPU</button>
+            </div>
+            <p id="device-hint" class="device-hint" data-i18n="device.hint.cuda">ใช้การ์ดจอ NVIDIA (CUDA) เต็มกำลัง เร็วที่สุด</p>
 
             <!-- Custom Model Active Banner -->
             <div id="custom-model-box" class="custom-banner hidden">
@@ -313,6 +331,29 @@
             <div class="mix-summary-wrap">
               <span id="mix-summary" class="mix-summary">—</span>
               <span id="orig-badge" class="orig-badge hidden" data-i18n="ab.listeningOriginal">กำลังฟังเพลงต้นฉบับ</span>
+              <button id="music-info-bar" class="music-info-bar hidden" type="button" data-i18n-title="analysis.copyHint" title="คลิกเพื่อคัดลอกข้อมูลเพลง">
+                <span id="music-info-loading" class="music-info-loading hidden">
+                  <span class="music-dot" aria-hidden="true"></span>
+                  <span data-i18n="analysis.analyzing">กำลังวิเคราะห์คีย์ · BPM…</span>
+                </span>
+                <span id="music-info-chips" class="music-info-chips hidden">
+                  <span class="music-chip" id="chip-key">
+                    <span class="music-chip-label" data-i18n="analysis.key">คีย์</span>
+                    <span class="music-chip-val" id="val-key">—</span>
+                    <span class="music-chip-sub tabnum" id="val-camelot"></span>
+                  </span>
+                  <span class="music-chip-sep" aria-hidden="true"></span>
+                  <span class="music-chip" id="chip-bpm">
+                    <span class="music-chip-label" data-i18n="analysis.bpm">BPM</span>
+                    <span class="music-chip-val tabnum" id="val-bpm">—</span>
+                  </span>
+                  <span class="music-chip-sep" aria-hidden="true"></span>
+                  <span class="music-chip" id="chip-timesig">
+                    <span class="music-chip-label" data-i18n="analysis.timeSig">จังหวะ</span>
+                    <span class="music-chip-val tabnum" id="val-timesig">—</span>
+                  </span>
+                </span>
+              </button>
             </div>
             <div class="mix-meta-actions">
               <button id="btn-reset-mix" class="meta-link" type="button" data-i18n="mix.reset">รีเซ็ตเสียงทั้งหมด</button>

@@ -47,6 +47,7 @@ fn main() {
         ("UTWO UVR Studio.exe", app_exe),
         ("setup.bat", root.join("setup.bat")),
         ("worker/worker.py", root.join("worker").join("worker.py")),
+        ("worker/music_analysis.py", root.join("worker").join("music_analysis.py")),
         ("worker/pyproject.toml", root.join("worker").join("pyproject.toml")),
         ("worker/pyproject-cuda.toml", root.join("worker").join("pyproject.toml")),
         ("worker/pyproject-directml.toml", root.join("worker").join("pyproject-directml.toml")),

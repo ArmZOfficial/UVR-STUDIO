@@ -78,6 +78,10 @@ const state = {
   outputFormat: ["WAV", "FLAC", "MP3"].includes(localStorage.getItem("uvr.format"))
     ? localStorage.getItem("uvr.format")
     : "WAV",
+  deviceMode: ["cuda", "hybrid", "cpu"].includes(localStorage.getItem("uvr.device"))
+    ? localStorage.getItem("uvr.device")
+    : null,
+  availableDevices: ["cuda", "hybrid", "cpu"],
   inputFile: null, // AudioInfo
   isSeparating: false,
   hasSeparated: false,
@@ -85,6 +89,9 @@ const state = {
   jobOutputDir: null,
   defaultOutputDir: null,
   _warmedOnce: false,
+  musicAnalysis: null,
+  isAnalyzingMusic: false,
+  _analysisToken: 0,
 
   // Dialog & popover UI state
   menuOpen: false,
@@ -126,6 +133,8 @@ const el = {
   btnOpenOutput: document.getElementById("btn-open-output"),
   btnMore: document.getElementById("btn-more"),
   moreMenu: document.getElementById("more-menu"),
+  menuDeviceSelector: document.getElementById("menu-device-selector"),
+  menuDeviceHint: document.getElementById("menu-device-hint"),
   btnMenuPickModel: document.getElementById("btn-menu-pick-model"),
   langSelector: document.getElementById("lang-selector"),
 
@@ -143,6 +152,8 @@ const el = {
   step2BusyMsg: document.getElementById("step2-busy-msg"),
   step2Controls: document.getElementById("step2-controls"),
   qualitySelector: document.getElementById("quality-selector"),
+  deviceSelector: document.getElementById("device-selector"),
+  deviceHint: document.getElementById("device-hint"),
   customModelBox: document.getElementById("custom-model-box"),
   customModelName: document.getElementById("custom-model-name"),
   btnCustomChange: document.getElementById("btn-custom-change"),
@@ -188,10 +199,18 @@ const el = {
   processingCard: document.getElementById("processing-card"),
   procPct: document.getElementById("proc-pct"),
   procTitle: document.getElementById("proc-title"),
+  procBody: document.getElementById("proc-body"),
 
   mixerWorkspace: document.getElementById("mixer-workspace"),
   mixSummary: document.getElementById("mix-summary"),
   origBadge: document.getElementById("orig-badge"),
+  musicInfoBar: document.getElementById("music-info-bar"),
+  musicInfoLoading: document.getElementById("music-info-loading"),
+  musicInfoChips: document.getElementById("music-info-chips"),
+  valKey: document.getElementById("val-key"),
+  valCamelot: document.getElementById("val-camelot"),
+  valBpm: document.getElementById("val-bpm"),
+  valTimesig: document.getElementById("val-timesig"),
   btnResetMix: document.getElementById("btn-reset-mix"),
   btnOpenJobDir: document.getElementById("btn-open-job-dir"),
   stemLanes: document.getElementById("stem-lanes"),
@@ -306,11 +325,62 @@ function resolveActivePreset() {
 // =====================================================================
 // System Status & UI Synchronization
 // =====================================================================
+function getEffectiveDeviceMode() {
+  const avail = state.availableDevices?.length ? state.availableDevices : ["cpu"];
+  if (state.deviceMode && avail.includes(state.deviceMode)) return state.deviceMode;
+  return state.system?.worker?.default_device || avail[0] || "cpu";
+}
+
+function getDeviceLabel(mode) {
+  const m = mode || getEffectiveDeviceMode();
+  return t(`device.${m}`);
+}
+
+function renderDeviceUI() {
+  const mode = getEffectiveDeviceMode();
+  const avail = new Set(state.availableDevices?.length ? state.availableDevices : ["cpu"]);
+  const busy = state.isSeparating;
+  const containers = [el.deviceSelector, el.menuDeviceSelector].filter(Boolean);
+
+  for (const box of containers) {
+    box.querySelectorAll("button[data-device]").forEach((btn) => {
+      const dev = btn.dataset.device;
+      const supported = avail.has(dev);
+      const active = dev === mode;
+      btn.disabled = busy || !supported;
+      btn.setAttribute("aria-pressed", String(active));
+      btn.classList.toggle("active", active);
+      btn.title = supported ? t(`device.hint.${dev}`) : t(`device.unavail.${dev}`);
+    });
+  }
+
+  const hintText = t(`device.hint.${mode}`);
+  if (el.deviceHint) el.deviceHint.textContent = hintText;
+  if (el.menuDeviceHint) el.menuDeviceHint.textContent = hintText;
+  if (el.procBody) el.procBody.textContent = t("progress.card.body", { device: getDeviceLabel(mode) });
+}
+
+function setDeviceMode(nextMode) {
+  if (state.isSeparating) return;
+  if (!state.availableDevices.includes(nextMode)) return;
+  const prev = getEffectiveDeviceMode();
+  state.deviceMode = nextMode;
+  localStorage.setItem("uvr.device", nextMode);
+  renderDeviceUI();
+  updateGpuStatusUI();
+
+  // If user switches to pure CPU mode, release any warmed-up GPU VRAM immediately
+  if (nextMode === "cpu" && prev !== "cpu" && state.system) {
+    invoke("unload_vram").catch(() => {});
+  }
+}
+
 function updateGpuStatusUI() {
   el.pillGpu.classList.remove("pill-loading", "pill-err", "pill-ok", "pill-busy");
+  const mode = getEffectiveDeviceMode();
   if (state.isSeparating) {
     el.pillGpu.classList.add("pill-busy");
-    el.gpuLabel.textContent = t("status.gpu.busy");
+    el.gpuLabel.textContent = t("status.gpu.busy", { device: getDeviceLabel(mode) });
     return;
   }
   if (!state.system) {
@@ -321,17 +391,19 @@ function updateGpuStatusUI() {
 
   const w = state.system.worker;
   const onnx = state.system.onnx_cpp;
-  const gpuReady = w.backend === "cuda" || w.cuda_available || w.backend === "directml" || w.directml_available;
+  const gb = w.vram_mb ? ` · ${(w.vram_mb / 1024).toFixed(0)}GB` : "";
+  const cpuLabel = w.cpu_name || "CPU";
 
-  if (gpuReady) {
-    el.pillGpu.classList.add("pill-ok");
+  el.pillGpu.classList.add("pill-ok");
+  if (mode === "cuda") {
     el.gpuLabel.textContent = t("status.gpu.ready");
-    const gb = w.vram_mb ? ` · ${(w.vram_mb / 1024).toFixed(0)}GB` : "";
-    el.pillGpu.title = `${w.gpu_name}${gb} (${(w.backend || "gpu").toUpperCase()})`;
+    el.pillGpu.title = `${w.gpu_name}${gb} (CUDA) · ${t("device.hint.cuda")}`;
+  } else if (mode === "hybrid") {
+    el.gpuLabel.textContent = t("status.hybrid.ready");
+    el.pillGpu.title = `${w.gpu_name}${gb} + ${cpuLabel} · ${t("device.hint.hybrid")}`;
   } else {
-    el.pillGpu.classList.add("pill-ok");
     el.gpuLabel.textContent = t("status.cpu.ready");
-    el.pillGpu.title = w.gpu_name || "CPU";
+    el.pillGpu.title = `${cpuLabel} · ${t("device.hint.cpu")}`;
   }
 
   const cudaText = w.cuda_available
@@ -353,22 +425,45 @@ async function initSystem() {
     const w = status.worker;
     state.presets = w.presets || [];
 
-    // On CPU-only PCs with no saved custom choice, default quality to fast (Kim Vocal 2 ONNX)
     const hasGpu = w.backend === "cuda" || w.cuda_available || w.backend === "directml" || w.directml_available;
+    state.availableDevices = Array.isArray(w.available_devices) && w.available_devices.length
+      ? w.available_devices
+      : w.cuda_available
+      ? ["cuda", "hybrid", "cpu"]
+      : hasGpu
+      ? ["hybrid", "cpu"]
+      : ["cpu"];
+
+    if (!state.deviceMode || !state.availableDevices.includes(state.deviceMode)) {
+      state.deviceMode = w.default_device || state.availableDevices[0] || "cpu";
+    }
+
+    // On CPU-only PCs with no saved custom choice, default quality to fast (Kim Vocal 2 ONNX)
     if (!hasGpu && !localStorage.getItem("uvr.quality") && !state.customPresetId) {
       state.quality = "fast";
     }
 
+    renderDeviceUI();
     updateGpuStatusUI();
     renderStep2UI();
     if (state.dialogOpen) renderDialogPresets();
     updateSidebarState();
 
-    // Silent background VRAM pre-warm on CUDA so first separation click starts at 0.0s
+    // Silent background VRAM pre-warm on CUDA (skipped if user selected CPU-only mode)
     const activePreset = resolveActivePreset();
-    if ((w.backend === "cuda" || w.cuda_available) && !state._warmedOnce && activePreset && activePreset.downloaded) {
+    const activeDevice = getEffectiveDeviceMode();
+    if (
+      (w.backend === "cuda" || w.cuda_available) &&
+      activeDevice !== "cpu" &&
+      !state._warmedOnce &&
+      activePreset &&
+      activePreset.downloaded
+    ) {
       state._warmedOnce = true;
-      invoke("warmup_model", { modelFilename: activePreset.model_filename }).catch(() => {});
+      invoke("warmup_model", {
+        modelFilename: activePreset.model_filename,
+        deviceMode: activeDevice,
+      }).catch(() => {});
     }
   } catch (err) {
     el.pillGpu.classList.remove("pill-loading", "pill-ok", "pill-busy");
@@ -468,7 +563,7 @@ function updateSidebarState() {
       : state.quality === "fast"
       ? t("quality.fast")
       : t("quality.best");
-    el.step2BusyMsg.textContent = `${t("tracks", { n: active.stems.length })} · ${qLabel}`;
+    el.step2BusyMsg.textContent = `${t("tracks", { n: active.stems.length })} · ${qLabel} · ${getDeviceLabel()}`;
   } else {
     el.step2Title.textContent = t("step2.title");
   }
@@ -508,6 +603,7 @@ function updateSidebarState() {
   }
 
   updateGpuStatusUI();
+  renderDeviceUI();
 }
 
 function renderSkeletonLanes(preset) {
@@ -710,6 +806,10 @@ async function runSeparation() {
 
   stopPlayback();
   state.isSeparating = true;
+  state.musicAnalysis = null;
+  state.isAnalyzingMusic = false;
+  state._analysisToken += 1;
+  renderMusicInfo();
   renderSkeletonLanes(activePreset);
   el.procTitle.textContent = t("progress.card.title", { n: stemCount });
   el.timeCurrent.textContent = fmtTime(0);
@@ -725,11 +825,15 @@ async function runSeparation() {
         output_format: state.outputFormat,
         output_dir: null,
         single_stem: null,
+        device_mode: getEffectiveDeviceMode(),
       },
     });
 
     state.jobOutputDir = res.output_dir;
     setProgressUI(96, t("action.separating"));
+
+    // Analyze Key, BPM & Time Signature from the separated stems in parallel with waveform/WebAudio loading
+    const analysisPromise = runMusicAnalysis(res.stems, state.inputFile?.path ?? null);
 
     await loadStemsIntoMixer(res);
 
@@ -738,13 +842,93 @@ async function runSeparation() {
     setProgressUI(100, t("action.done", { n: res.stems.length }));
     toast(t("toast.separated"), "ok");
 
-    // Refresh cached model status
-    initSystem();
+    // Refresh cached model status after analysis finishes so worker commands never contend
+    analysisPromise.finally(() => initSystem());
   } catch (err) {
     toast(t("toast.error", { msg: err }), "err");
   } finally {
     state.isSeparating = false;
     updateSidebarState();
+  }
+}
+
+function formatBpmValue(bpm) {
+  if (!Number.isFinite(bpm) || bpm <= 0) return "—";
+  return Math.abs(bpm - Math.round(bpm)) < 0.05 ? String(Math.round(bpm)) : bpm.toFixed(1);
+}
+
+function formatAnalysisCopyText(info) {
+  if (!info) return "";
+  const keyPart = info.camelot ? `${info.key} (${info.camelot})` : info.key;
+  const bpmPart = `${formatBpmValue(info.bpm)} BPM`;
+  return `${keyPart} · ${bpmPart} · ${info.time_signature}`;
+}
+
+function renderMusicInfo() {
+  if (!el.musicInfoBar) return;
+  const info = state.musicAnalysis;
+  const show = state.isAnalyzingMusic || !!info;
+  el.musicInfoBar.classList.toggle("hidden", !show);
+  if (!show) return;
+
+  if (state.isAnalyzingMusic && !info) {
+    el.musicInfoLoading.classList.remove("hidden");
+    el.musicInfoChips.classList.add("hidden");
+    el.musicInfoBar.title = t("analysis.analyzing");
+    return;
+  }
+
+  el.musicInfoLoading.classList.add("hidden");
+  el.musicInfoChips.classList.remove("hidden");
+  el.valKey.textContent = info.key || "—";
+  el.valCamelot.textContent = info.camelot || "";
+  el.valBpm.textContent = formatBpmValue(info.bpm);
+  el.valTimesig.textContent = info.time_signature || "—";
+
+  const tipParts = [formatAnalysisCopyText(info)];
+  if (info.alt_key) {
+    const altLabel = info.alt_camelot ? `${info.alt_key} (${info.alt_camelot})` : info.alt_key;
+    tipParts.push(t("analysis.altKey", { alt: altLabel }));
+  }
+  if (Number.isFinite(info.half_bpm) && Number.isFinite(info.double_bpm)) {
+    tipParts.push(`½× ${formatBpmValue(info.half_bpm)} · 2× ${formatBpmValue(info.double_bpm)}`);
+  }
+  if (Number.isFinite(info.tuning_hz) && Math.abs(info.tuning_hz - 440.0) >= 1.5) {
+    tipParts.push(`A=${info.tuning_hz.toFixed(1)} Hz`);
+  }
+  if (Array.isArray(info.used_stems) && info.used_stems.length) {
+    const stemLabels = info.used_stems.map((name) => {
+      const k = `stem.${name}`;
+      const translated = t(k);
+      return translated === k ? name : translated;
+    });
+    tipParts.push(t("analysis.fromStems", { stems: stemLabels.join(", ") }));
+  }
+  tipParts.push(t("analysis.copyHint"));
+  el.musicInfoBar.title = tipParts.join(" · ");
+}
+
+async function runMusicAnalysis(stems, fallbackPath) {
+  const token = ++state._analysisToken;
+  state.musicAnalysis = null;
+  state.isAnalyzingMusic = true;
+  renderMusicInfo();
+
+  try {
+    const payloadStems = (stems || []).map((s) => ({ name: s.name, path: s.path }));
+    const data = await invoke("analyze_music", {
+      stems: payloadStems,
+      fallbackPath: fallbackPath || null,
+    });
+    if (token !== state._analysisToken) return;
+    state.musicAnalysis = data;
+  } catch (err) {
+    console.warn("[music-analysis] failed:", err);
+  } finally {
+    if (token === state._analysisToken) {
+      state.isAnalyzingMusic = false;
+      renderMusicInfo();
+    }
   }
 }
 
@@ -1360,12 +1544,14 @@ function setLanguage(nextLang) {
   applyI18n();
   syncLangButtons();
   updateGpuStatusUI();
+  renderDeviceUI();
   renderFileMeta();
   renderStep2UI();
   renderFormatUI();
   updateSidebarState();
   updatePlayIcon();
   updateAbButton();
+  renderMusicInfo();
   if (state.dialogOpen) renderDialogPresets();
   if (state.stems.length) {
     renderStemLanes();
@@ -1380,12 +1566,17 @@ el.langSelector.querySelectorAll("button[data-lang]").forEach((btn) => {
   btn.addEventListener("click", () => setLanguage(btn.dataset.lang));
 });
 
-el.pillGpu.addEventListener("click", () => {
+el.pillGpu.addEventListener("click", (e) => {
+  e.stopPropagation();
   if (!state.system && !state.isSeparating) {
     el.pillGpu.classList.remove("pill-err");
     el.pillGpu.classList.add("pill-loading");
     el.gpuLabel.textContent = t("status.gpu.loading");
     initSystem();
+    return;
+  }
+  if (state.system && !state.isSeparating) {
+    toggleMoreMenu();
   }
 });
 
@@ -1395,9 +1586,20 @@ el.btnMore.addEventListener("click", (e) => {
 });
 
 document.addEventListener("click", (e) => {
-  if (state.menuOpen && !el.moreMenu.contains(e.target) && !el.btnMore.contains(e.target)) {
+  if (
+    state.menuOpen &&
+    !el.moreMenu.contains(e.target) &&
+    !el.btnMore.contains(e.target) &&
+    !el.pillGpu.contains(e.target)
+  ) {
     closeMoreMenu();
   }
+});
+
+[el.deviceSelector, el.menuDeviceSelector].filter(Boolean).forEach((box) => {
+  box.querySelectorAll("button[data-device]").forEach((btn) => {
+    btn.addEventListener("click", () => setDeviceMode(btn.dataset.device));
+  });
 });
 
 el.btnMenuPickModel.addEventListener("click", openModelDialog);
@@ -1530,6 +1732,17 @@ el.btnResetMix.addEventListener("click", () => {
 
 el.btnOpenJobDir.addEventListener("click", () => {
   if (state.jobOutputDir) invoke("open_in_explorer", { path: state.jobOutputDir });
+});
+
+el.musicInfoBar?.addEventListener("click", async () => {
+  if (!state.musicAnalysis) return;
+  const text = formatAnalysisCopyText(state.musicAnalysis);
+  try {
+    await navigator.clipboard.writeText(text);
+    toast(t("toast.copiedAnalysis", { text }), "ok");
+  } catch {
+    toast(text, "info");
+  }
 });
 
 el.btnOpenOutput.addEventListener("click", () => {

@@ -97,6 +97,44 @@ html, body {
   z-index: 40;
 }
 
+.menu-device {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--line);
+}
+
+.menu-device-head {
+  font-size: 13px;
+  color: var(--fg-2);
+}
+
+.seg-device > button {
+  padding: 0 8px;
+  font-size: 12.5px;
+}
+
+.seg-device > button:disabled {
+  opacity: 0.35;
+  cursor: not-allowed;
+}
+
+.device-hint {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: var(--muted);
+}
+
+#pill-gpu {
+  cursor: pointer;
+  transition: filter 0.15s, border-color 0.2s;
+}
+
+#pill-gpu:hover {
+  filter: brightness(1.12);
+}
+
 .menu-speed {
   display: flex;
   flex-direction: column;
@@ -817,6 +855,94 @@ html, body {
   border: 1px solid rgba(120, 185, 237, 0.3);
 }
 
+/* Stem-Aware Music Info Capsule (Key · BPM · Time Signature) */
+.music-info-bar {
+  display: inline-flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 4px 12px;
+  border-radius: var(--r-pill);
+  border: 1px solid var(--line-2);
+  background: rgba(255, 255, 255, 0.045);
+  box-shadow: inset 1px 1px 0 -0.5px rgba(255, 255, 255, 0.22);
+  color: var(--fg);
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background 0.18s, border-color 0.18s, transform 0.1s;
+}
+
+.music-info-bar:hover {
+  background: rgba(255, 255, 255, 0.085);
+  border-color: rgba(255, 255, 255, 0.22);
+}
+
+.music-info-bar:active {
+  transform: scale(0.985);
+}
+
+.music-info-loading {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--soft);
+  font-size: 12px;
+}
+
+.music-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--warn);
+  box-shadow: 0 0 8px var(--warn);
+  animation: pulse 1.2s ease-in-out infinite;
+}
+
+.music-info-chips {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.music-chip {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+}
+
+.music-chip-label {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--muted);
+  letter-spacing: 0.02em;
+}
+
+.music-chip-val {
+  font-family: var(--mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.music-chip-sub {
+  font-family: var(--mono);
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--soft);
+  padding: 1px 6px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.07);
+}
+
+.music-chip-sub:empty {
+  display: none;
+}
+
+.music-chip-sep {
+  width: 1px;
+  height: 12px;
+  background: var(--line-2);
+}
+
 .mix-meta-actions {
   display: flex;
   gap: 18px;
@@ -1199,5 +1325,11 @@ html, body {
 @media (max-width: 820px) {
   .model-grid {
     grid-template-columns: 1fr;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .music-dot {
+    animation: none !important;
   }
 }

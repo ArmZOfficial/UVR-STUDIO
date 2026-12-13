@@ -46,6 +46,7 @@ except OSError:
 
 _ACTIVE_REQ_ID: int | None = None
 _ACTIVE_STAGE: str = "separating"
+_ACTIVE_DEVICE_LABEL: str = "GPU"
 
 
 class _TqdmProgressStderr:
@@ -73,7 +74,7 @@ class _TqdmProgressStderr:
                             "id": req_id,
                             "stage": stage,
                             "percent": pct,
-                            "message": f"{'Downloading model' if stage == 'downloading' else 'Separating on GPU'}: {detail[:120]}",
+                            "message": f"{'Downloading model' if stage == 'downloading' else f'Separating on {_ACTIVE_DEVICE_LABEL}'}: {detail[:120]}",
                         }
                     )
         return res
@@ -510,7 +511,61 @@ class SeparationEngine:
         self.loaded_format: str | None = None
         self.loaded_output_dir: str | None = None
         self.loaded_precision_mode: str | None = None
+        self.loaded_device_mode: str | None = None
         self._gpu_tuned = False
+
+    def _resolve_device(self, device_mode: str | None) -> tuple[str, str, str]:
+        """
+        Map user-requested device_mode ('auto' | 'cuda' | 'hybrid' | 'cpu') against actual hardware.
+        Returns (resolved_mode, torch_backend, human_label).
+        """
+        hw_backend, _, _ = self._detect_hardware()
+        req = (device_mode or "auto").strip().lower()
+
+        if req == "cpu":
+            return "cpu", "cpu", "CPU"
+        if req == "cuda":
+            if hw_backend == "cuda":
+                return "cuda", "cuda", "CUDA"
+            if hw_backend == "directml":
+                return "hybrid", "directml", "CPU + GPU"
+            return "cpu", "cpu", "CPU"
+        if req in ("hybrid", "cpu_gpu", "gpu"):
+            if hw_backend == "cuda":
+                return "hybrid", "cuda", "CPU + GPU"
+            if hw_backend == "directml":
+                return "hybrid", "directml", "CPU + GPU"
+            return "cpu", "cpu", "CPU"
+
+        # auto
+        if hw_backend == "cuda":
+            return "cuda", "cuda", "CUDA"
+        if hw_backend == "directml":
+            return "hybrid", "directml", "CPU + GPU"
+        return "cpu", "cpu", "CPU"
+
+    @staticmethod
+    def _apply_device_override(sep: Any, torch_backend: str, resolved_mode: str) -> None:
+        """Apply explicit CPU / CUDA / Hybrid (CPU+GPU) execution settings on an audio-separator instance."""
+        import torch
+
+        if torch_backend == "cpu":
+            sep.torch_device = torch.device("cpu")
+            sep.onnx_execution_provider = ["CPUExecutionProvider"]
+            sep.use_autocast = False
+            sep.use_native_fp16 = False
+        elif torch_backend == "cuda":
+            sep.torch_device = torch.device("cuda")
+            providers = list(getattr(sep, "onnx_execution_provider", []) or [])
+            if resolved_mode == "hybrid":
+                # Hybrid: GPU runs primary inference while CPU EP stands ready as cooperative fallback
+                sep.onnx_execution_provider = (
+                    ["CUDAExecutionProvider", "CPUExecutionProvider"]
+                    if "CUDAExecutionProvider" in providers
+                    else ["CPUExecutionProvider"]
+                )
+            elif "CUDAExecutionProvider" in providers:
+                sep.onnx_execution_provider = ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     def _detect_hardware(self) -> tuple[str, str, int]:
         """Detect best available backend: ('cuda' | 'directml' | 'cpu', display_name, vram_mb)."""
@@ -586,6 +641,18 @@ class SeparationEngine:
 
         backend, gpu_name, vram_mb = self._detect_hardware()
         cuda_ok = backend == "cuda"
+        logical = os.cpu_count() or 4
+        phys = max(2, logical // 2)
+        cpu_name = f"CPU ({phys}P/{logical}T)"
+        if cuda_ok:
+            available_devices = ["cuda", "hybrid", "cpu"]
+            default_device = "cuda"
+        elif backend == "directml":
+            available_devices = ["hybrid", "cpu"]
+            default_device = "hybrid"
+        else:
+            available_devices = ["cpu"]
+            default_device = "cpu"
 
         presets = []
         for p in CURATED_PRESETS:
@@ -612,8 +679,12 @@ class SeparationEngine:
             "cuda_available": cuda_ok,
             "directml_available": backend == "directml",
             "gpu_name": gpu_name,
+            "cpu_name": cpu_name,
             "vram_mb": vram_mb,
-            "cpu_threads": os.cpu_count() or 4,
+            "cpu_threads": logical,
+            "available_devices": available_devices,
+            "default_device": default_device,
+            "loaded_device_mode": self.loaded_device_mode,
             "torch_version": torch.__version__,
             "audio_separator_version": as_version,
             "ffmpeg_path": FFMPEG_PATH,
@@ -626,17 +697,22 @@ class SeparationEngine:
             "presets": presets,
         }
 
-    def warmup(self, model_filename: str, output_dir: str) -> dict[str, Any]:
+    def warmup(self, model_filename: str, output_dir: str, device_mode: str | None = None) -> dict[str, Any]:
         """Silently pre-loads an already-cached model into GPU VRAM for 0.0s first-click latency."""
         self._tune_gpu_runtime()
-        backend, gpu_name, _ = self._detect_hardware()
-        if backend != "cuda":
-            return {"warmed": False, "reason": "non-cuda"}
+        resolved_mode, torch_backend, _ = self._resolve_device(device_mode)
+        _, gpu_name, _ = self._detect_hardware()
+        if torch_backend != "cuda":
+            return {"warmed": False, "reason": f"device-{resolved_mode}"}
         if model_filename.startswith("ensemble:"):
             return {"warmed": False, "reason": "ensemble-skip"}
         if not (self.models_dir / model_filename).exists():
             return {"warmed": False, "reason": "not-cached"}
-        if self.loaded_model == model_filename and self.separator is not None:
+        if (
+            self.loaded_model == model_filename
+            and self.loaded_device_mode == resolved_mode
+            and self.separator is not None
+        ):
             return {"warmed": True, "already_loaded": True}
 
         precision_mode = cuda_precision([model_filename], gpu_name)
@@ -652,20 +728,23 @@ class SeparationEngine:
             use_native_fp16=(precision_mode == "native_fp16"),
             use_soundfile=True,
         )
+        self._apply_device_override(self.separator, torch_backend, resolved_mode)
         _register_custom_models()
         ensure_custom_model_files(self.models_dir, [model_filename])
         self.separator.load_model(model_filename=model_filename)
         self.loaded_format = "WAV"
         self.loaded_output_dir = output_dir
         self.loaded_precision_mode = precision_mode
+        self.loaded_device_mode = resolved_mode
         self.loaded_model = model_filename
-        return {"warmed": True, "model": model_filename}
+        return {"warmed": True, "model": model_filename, "device_mode": resolved_mode}
 
     def unload(self) -> None:
         import torch
 
         self.separator = None
         self.loaded_model = None
+        self.loaded_device_mode = None
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
@@ -679,6 +758,7 @@ class SeparationEngine:
         output_format: str = "WAV",
         single_stem: str | None = None,
         sample_rate: int = 44100,
+        device_mode: str = "auto",
     ) -> dict[str, Any]:
         from audio_separator.separator import Separator
 
@@ -689,6 +769,10 @@ class SeparationEngine:
         out_dir = Path(output_dir)
         out_dir.mkdir(parents=True, exist_ok=True)
 
+        self._tune_gpu_runtime()
+        resolved_mode, torch_backend, device_label = self._resolve_device(device_mode)
+        _, gpu_name, _ = self._detect_hardware()
+
         t0 = time.perf_counter()
         emit(
             {
@@ -696,22 +780,21 @@ class SeparationEngine:
                 "id": req_id,
                 "stage": "loading",
                 "percent": 5.0,
-                "message": f"Preparing {model_filename} on GPU...",
+                "message": f"Preparing {model_filename} on {device_label}...",
             }
         )
 
         # Attach progress log handler + active tqdm tracker
-        global _ACTIVE_REQ_ID, _ACTIVE_STAGE
+        global _ACTIVE_REQ_ID, _ACTIVE_STAGE, _ACTIVE_DEVICE_LABEL
         _ACTIVE_REQ_ID = req_id
         _ACTIVE_STAGE = "loading"
+        _ACTIVE_DEVICE_LABEL = device_label
         sep_logger = logging.getLogger("audio_separator")
         handler = ProgressLogHandler(req_id)
         handler.setFormatter(logging.Formatter("%(message)s"))
         sep_logger.addHandler(handler)
 
         try:
-            self._tune_gpu_runtime()
-            backend, gpu_name, _ = self._detect_hardware()
             is_ensemble = model_filename.startswith("ensemble:")
             model_spec: str | list[str] = (
                 model_filename[len("ensemble:"):].split("+")
@@ -719,13 +802,13 @@ class SeparationEngine:
                 else model_filename
             )
             model_names = model_spec if isinstance(model_spec, list) else [model_spec]
-            if backend == "cuda":
+            if torch_backend == "cuda":
                 precision_mode = cuda_precision(model_names, gpu_name)
             else:
                 # DirectML & CPU stay in safe FP32 to prevent NaN/driver issues
                 precision_mode = "fp32"
             use_sf = output_format.upper() in ("WAV", "FLAC")
-            use_dml = backend == "directml"
+            use_dml = torch_backend == "directml"
 
             def _run_with_precision(mode: str) -> list[str]:
                 global _ACTIVE_STAGE
@@ -733,6 +816,7 @@ class SeparationEngine:
                     self.separator is None
                     or self.loaded_format != output_format
                     or self.loaded_precision_mode != mode
+                    or self.loaded_device_mode != resolved_mode
                     or (is_ensemble != (isinstance(self.loaded_model, list)))
                 )
                 need_reload_model = need_reinit or (self.loaded_model != model_spec)
@@ -740,6 +824,16 @@ class SeparationEngine:
                 if need_reinit:
                     if self.separator is not None:
                         self.unload()
+                    extra_kwargs: dict[str, Any] = {}
+                    if resolved_mode == "hybrid":
+                        # Balanced VRAM footprint when running CPU + GPU cooperatively
+                        extra_kwargs["mdxc_params"] = {
+                            "segment_size": 256,
+                            "override_model_segment_size": False,
+                            "batch_size": 1,
+                            "overlap": None,
+                            "pitch_shift": 0,
+                        }
                     self.separator = _build_separator(
                         log_level=logging.INFO,
                         model_file_dir=str(self.models_dir),
@@ -753,13 +847,16 @@ class SeparationEngine:
                         use_directml=use_dml,
                         use_soundfile=use_sf,
                         ensemble_algorithm="avg_wave" if is_ensemble else None,
+                        **extra_kwargs,
                     )
+                    self._apply_device_override(self.separator, torch_backend, resolved_mode)
                     self.loaded_format = output_format
                     self.loaded_output_dir = str(out_dir)
                     self.loaded_precision_mode = mode
+                    self.loaded_device_mode = resolved_mode
                     self.loaded_model = None
                 else:
-                    # Keep model hot in VRAM across different songs/folders, restore INFO logs
+                    # Keep model hot across different songs/folders, restore INFO logs
                     self.separator.logger.setLevel(logging.INFO)
                     self.separator.output_dir = str(out_dir)
                     self.separator.output_single_stem = single_stem
@@ -778,7 +875,7 @@ class SeparationEngine:
                             "stage": "loading" if all_cached else "downloading",
                             "percent": 15.0 if all_cached else 8.0,
                             "message": (
-                                f"Loading {label}..."
+                                f"Loading {label} on {device_label}..."
                                 if all_cached
                                 else f"Downloading model(s) {label} (first time only)..."
                             ),
@@ -797,9 +894,9 @@ class SeparationEngine:
                         "stage": "separating",
                         "percent": 30.0,
                         "message": (
-                            f"Running 2-model Ensemble on {src.name}..."
+                            f"Running 2-model Ensemble on {src.name} ({device_label})..."
                             if is_ensemble
-                            else f"Separating {src.name} with {model_filename}..."
+                            else f"Separating {src.name} on {device_label}..."
                         ),
                     }
                 )
@@ -818,7 +915,7 @@ class SeparationEngine:
                     or "cudnn" in err_lower
                     or "half" in err_lower
                 )
-                if backend == "cuda" and precision_mode != "fp32" and fp16_or_cuda:
+                if torch_backend == "cuda" and precision_mode != "fp32" and fp16_or_cuda:
                     sys.stderr.write(
                         f"[worker] {precision_mode} failed ({exc}); retrying in FP32\n"
                     )
@@ -826,6 +923,12 @@ class SeparationEngine:
                     output_files = _run_with_precision("fp32")
                 else:
                     raise
+
+            # In Hybrid (CPU + GPU) mode, keep GPU VRAM tidy after separation finishes
+            if resolved_mode == "hybrid" and torch_backend == "cuda":
+                import torch
+                torch.cuda.empty_cache()
+
             elapsed = round(time.perf_counter() - t0, 2)
 
             stems = []
@@ -870,6 +973,7 @@ class SeparationEngine:
                 "elapsed_sec": elapsed,
                 "output_dir": str(out_dir.resolve()),
                 "model_filename": model_filename,
+                "device_mode": resolved_mode,
             }
         finally:
             _ACTIVE_REQ_ID = None
@@ -921,6 +1025,7 @@ def main() -> None:
                 res = engine.warmup(
                     model_filename=req.get("model_filename", "model_bs_roformer_ep_317_sdr_12.9755.ckpt"),
                     output_dir=req.get("output_dir", str(engine.models_dir.parent / "output")),
+                    device_mode=req.get("device_mode"),
                 )
                 emit({"type": "result", "id": req_id, "ok": True, "data": res})
             elif cmd == "unload":
@@ -935,6 +1040,18 @@ def main() -> None:
                     output_format=req.get("output_format", "WAV"),
                     single_stem=req.get("single_stem"),
                     sample_rate=int(req.get("sample_rate", 44100)),
+                    device_mode=req.get("device_mode", "auto"),
+                )
+                emit({"type": "result", "id": req_id, "ok": True, "data": res})
+            elif cmd == "analyze":
+                worker_dir = str(Path(__file__).resolve().parent)
+                if worker_dir not in sys.path:
+                    sys.path.insert(0, worker_dir)
+                import music_analysis
+
+                res = music_analysis.analyze_stems(
+                    stems=req.get("stems"),
+                    fallback_path=req.get("fallback_path"),
                 )
                 emit({"type": "result", "id": req_id, "ok": True, "data": res})
             elif cmd == "shutdown":

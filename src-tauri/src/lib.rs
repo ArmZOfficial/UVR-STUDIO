@@ -32,6 +32,13 @@ struct SeparateRequest {
     output_format: Option<String>,
     output_dir: Option<String>,
     single_stem: Option<String>,
+    device_mode: Option<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct AnalyzeStemInput {
+    name: String,
+    path: String,
 }
 
 /// Locate the UTWO UVR project root (works both during `cargo run` and when launched from target/release or root).
@@ -198,7 +205,28 @@ async fn separate_track(
                 "model_filename": req.model_filename,
                 "output_format": req.output_format.unwrap_or_else(|| "WAV".to_string()),
                 "single_stem": req.single_stem,
-                "sample_rate": 44100
+                "sample_rate": 44100,
+                "device_mode": req.device_mode.unwrap_or_else(|| "auto".to_string())
+            }),
+        )
+        .await
+}
+
+#[tauri::command]
+async fn analyze_music(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    stems: Vec<AnalyzeStemInput>,
+    fallback_path: Option<String>,
+) -> Result<Value, String> {
+    state
+        .worker
+        .request(
+            &app,
+            json!({
+                "cmd": "analyze",
+                "stems": stems,
+                "fallback_path": fallback_path
             }),
         )
         .await
@@ -209,6 +237,7 @@ async fn warmup_model(
     app: AppHandle,
     state: State<'_, AppState>,
     model_filename: String,
+    device_mode: Option<String>,
 ) -> Result<Value, String> {
     let default_out = state.project_root.join("output");
     state
@@ -218,7 +247,8 @@ async fn warmup_model(
             json!({
                 "cmd": "warmup",
                 "model_filename": model_filename,
-                "output_dir": default_out.to_string_lossy()
+                "output_dir": default_out.to_string_lossy(),
+                "device_mode": device_mode.unwrap_or_else(|| "auto".to_string())
             }),
         )
         .await
@@ -337,6 +367,7 @@ pub fn run() {
             probe_audio_file,
             compute_waveform,
             separate_track,
+            analyze_music,
             warmup_model,
             unload_vram,
             export_custom_mix,
