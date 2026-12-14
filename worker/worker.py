@@ -1092,12 +1092,7 @@ class SeparationEngine:
                         pct_range=(52.0, 96.0),
                         stage_label_prefix="[2/2] ",
                     )
-                    for fp in s2_files:
-                        raw_stem = infer_stem_name(fp.name)
-                        if raw_stem == "Vocals":
-                            mapped_name = "Lead Vocals"
-                        else:
-                            mapped_name = "Harmonies"
+                    for fp, mapped_name in _map_karaoke_stems(s2_files):
                         dst = _safe_target_path(src.stem, mapped_name, s2_tag, fp.suffix or final_ext)
                         shutil.move(str(fp), str(dst))
                         stems.append(
@@ -1124,9 +1119,7 @@ class SeparationEngine:
                     )
                     k_tag = Path(actual_model).stem[:28]
                     final_ext = f".{output_format.lower()}"
-                    for fp in k_files:
-                        raw_stem = infer_stem_name(fp.name)
-                        mapped_name = "Lead Vocals" if raw_stem == "Vocals" else "Harmonies"
+                    for fp, mapped_name in _map_karaoke_stems(k_files):
                         dst = _safe_target_path(src.stem, mapped_name, k_tag, fp.suffix or final_ext)
                         shutil.move(str(fp), str(dst))
                         stems.append(
@@ -1148,8 +1141,11 @@ class SeparationEngine:
                     stage_single_stem=single_stem,
                     pct_range=(5.0, 96.0),
                 )
-                for fpath in output_paths:
-                    stem_name = infer_stem_name(fpath.name)
+                names = [infer_stem_name(fp.name) for fp in output_paths]
+                # 2-stem vocal models (e.g. Revive v3e) call the music stem "other"
+                if sorted(names) == ["Other", "Vocals"]:
+                    names = ["Instrumental" if n == "Other" else n for n in names]
+                for fpath, stem_name in zip(output_paths, names):
                     stems.append(
                         {
                             "name": stem_name,
@@ -1212,6 +1208,12 @@ class SeparationEngine:
                 out_dir=out_dir,
                 analysis=analysis,
             )
+
+            missing = [s["name"] for s in stems if not Path(s["path"]).is_file()]
+            if missing or not stems:
+                raise RuntimeError(
+                    f"Separation finished but stem file(s) are missing: {', '.join(missing) or 'all'}"
+                )
 
             elapsed = round(time.perf_counter() - t0, 2)
 
@@ -1350,6 +1352,29 @@ def organize_stem_filenames(
     return updated
 
 
+def _map_karaoke_stems(files: list[Path]) -> list[tuple[Path, str]]:
+    """
+    Label a Karaoke model's two outputs as Lead Vocals / Harmonies. Karaoke RoFormers name their
+    lead stem "Vocals" (or "Lead Vocals") and everything else (backing vocals, choir, adlibs)
+    "Instrumental"/"Other"/"Karaoke". Each label is used once, so two outputs can never be
+    moved onto the same file and silently overwrite each other.
+    """
+    lead_like = {"Vocals", "Lead Vocals"}
+    leads = [fp for fp in files if infer_stem_name(fp.name) in lead_like]
+    lead = leads[0] if len(leads) == 1 else None
+    mapped: list[tuple[Path, str]] = []
+    used: set[str] = set()
+    for fp in files:
+        name = "Lead Vocals" if fp == lead else "Harmonies"
+        if name in used:
+            name = "Harmonies" if name == "Lead Vocals" else "Lead Vocals"
+        if name in used:
+            raise RuntimeError(f"Karaoke model produced unexpected stems: {[f.name for f in files]}")
+        used.add(name)
+        mapped.append((fp, name))
+    return mapped
+
+
 def infer_stem_name(filename: str) -> str:
     """Extract clean stem label from audio-separator output filename like 'song_(Vocals)_model.wav'."""
     matches = re.findall(r"\(([^()]+)\)", filename)
@@ -1372,12 +1397,16 @@ def infer_stem_name(filename: str) -> str:
         "piano": "Piano",
         "other": "Other",
     }
-    for m in matches:
+    # audio-separator appends "_(<Stem>)_<model>" AFTER the input name, so the stem tag is the
+    # LAST parenthesised group. Scanning from the end matters when the input name already holds
+    # brackets: a song titled "Song (Vocals Mix)", or the 2nd pass of a chain whose input is
+    # "<song>_(Vocals)_<model1>" and whose outputs read "<song>_(Vocals)_<model1>_(Instrumental)_<model2>".
+    for m in reversed(matches):
         key = m.strip().lower()
         if key in known:
             return known[key]
     if matches:
-        return matches[0].strip().title()
+        return matches[-1].strip().title()
     return Path(filename).stem
 
 
