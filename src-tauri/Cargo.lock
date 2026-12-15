@@ -4283,7 +4283,7 @@ checksum = "3a3b425286980a367278453f3b6d28cdcb134b574e5a35824a6ff5eebad50bb6"
 
 [[package]]
 name = "utwo-uvr"
-version = "0.1.8"
+version = "0.1.9"
 dependencies = [
  "hound",
  "libloading 0.8.9",

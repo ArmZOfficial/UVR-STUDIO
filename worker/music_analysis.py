@@ -7,9 +7,12 @@ Leverages already-separated stems when available for higher MIR accuracy:
   broadband drum noise), with tuning compensation, log-compressed chroma,
   multi-profile tonal correlation (Sha'ath + EDMA + Temperley), modal third/sixth
   contrast, and bass/cadence root disambiguation.
-- BPM & beat tracking: uses Drums (when energetic) blended with Bass/harmonic
-  onsets, or multi-band (kick + snare + mel) onsets from Instrumental, with
-  autocorrelation parabolic refinement and octave/compound-alias suppression.
+- BPM & beat tracking: always analyzes the Instrumental track — using the
+  separated Instrumental stem directly when available, or reconstructing the
+  full Instrumental mix from all non-vocal instrument stems (Drums + Bass +
+  Guitar + Piano + Other) in 4/6-stem mode (strictly excluding vocals), with
+  multi-band (kick + snare + mel) onsets, autocorrelation parabolic refinement,
+  and octave/compound-alias suppression.
 - Time signature (4/4, 3/4, 6/8, 5/4, 7/8): combines beat-synchronous rhythmic
   accent periodicity, harmonic/chord-change periodicity (excess phase-folded
   variance + autocorrelation), and sub-beat duple-vs-triple subdivision energy.
@@ -835,38 +838,98 @@ def _detect_time_signature(
     }
 
 
+_INSTRUMENTAL_ALIASES = frozenset(
+    {
+        "instrumental",
+        "inst",
+        "no_vocals",
+        "no vocals",
+        "music",
+        "accompaniment",
+        "backing track",
+        "backing_track",
+    }
+)
+
+_VOCAL_STEM_NAMES = frozenset(
+    {
+        "vocals",
+        "vocal",
+        "lead vocals",
+        "lead_vocals",
+        "lead",
+        "harmonies",
+        "backing vocals",
+        "backing_vocals",
+        "backing",
+        "adlibs",
+        "acapella",
+    }
+)
+
+
+def _is_instrumental_stem(name: str) -> bool:
+    return name.strip().lower() in _INSTRUMENTAL_ALIASES
+
+
+def _is_vocal_stem(name: str) -> bool:
+    return name.strip().lower() in _VOCAL_STEM_NAMES
+
+
 def analyze_stems(
     stems: list[dict[str, Any]] | None = None,
     fallback_path: str | None = None,
 ) -> dict[str, Any]:
     """
     Analyze musical Key, BPM, and Time Signature using the best available separated stems.
+    BPM and beat tracking always prioritize the Instrumental track (either the direct
+    Instrumental stem or the full reconstructed Instrumental mix of all non-vocal stems).
     """
     t0 = time.perf_counter()
 
-    stem_map: dict[str, str] = {}
+    stem_entries: list[tuple[str, str, str]] = []
+    stem_map_lower: dict[str, tuple[str, str]] = {}
     for s in stems or []:
         name = str(s.get("name", "")).strip()
         path = str(s.get("path", "")).strip()
         if name and path and Path(path).exists():
-            stem_map[name] = path
+            lower = name.lower()
+            if lower not in stem_map_lower:
+                stem_entries.append((name, lower, path))
+                stem_map_lower[lower] = (name, path)
 
     loaded: dict[str, np.ndarray] = {}
 
     def _get(name: str) -> np.ndarray | None:
-        if name in loaded:
-            return loaded[name]
-        p = stem_map.get(name)
-        if not p:
+        key = name.strip().lower()
+        if key in loaded:
+            return loaded[key]
+        entry = stem_map_lower.get(key)
+        if not entry:
             return None
         try:
-            y = _load_mono(p, target_sr=ANALYSIS_SR, max_sec=MAX_ANALYSIS_SEC)
-            loaded[name] = y
+            y = _load_mono(entry[1], target_sr=ANALYSIS_SR, max_sec=MAX_ANALYSIS_SEC)
+            loaded[key] = y
             return y
         except Exception:
             return None
 
     used_stems: list[str] = []
+
+    def _record_used(label: str) -> None:
+        if label and label not in used_stems:
+            used_stems.append(label)
+
+    # Locate explicit Instrumental stem (case-insensitive + common aliases)
+    y_inst: np.ndarray | None = None
+    for orig_name, lower_name, _ in stem_entries:
+        if _is_instrumental_stem(lower_name):
+            cand = _get(orig_name)
+            if cand is not None and _rms(cand) > 1e-4:
+                y_inst = cand
+                break
+
+    y_bass = _get("Bass")
 
     # 1. Build optimal HARMONIC mix (for Key & chord-change novelty)
     harmonic_candidates = [("Piano", 1.0), ("Guitar", 1.0), ("Other", 0.9), ("Bass", 1.1)]
@@ -875,40 +938,53 @@ def analyze_stems(
         y = _get(name)
         if y is not None and _rms(y) > 3e-4:
             harm_tracks.append((y, w))
-            used_stems.append(name)
-
-    y_bass = _get("Bass")
-    y_drums = _get("Drums")
-    y_inst = _get("Instrumental")
+            _record_used(name)
 
     y_harm: np.ndarray | None = None
-    y_rhythm: np.ndarray | None = None
     suppress_percussion = False
 
     if harm_tracks:
         y_harm = _align_and_mix(harm_tracks)
-    elif y_inst is not None and _rms(y_inst) > 1e-4:
-        used_stems.append("Instrumental")
+    elif y_inst is not None:
+        _record_used("Instrumental")
         y_harm = y_inst
-        y_rhythm = y_inst
         suppress_percussion = True
 
-    # 2. Build optimal RHYTHMIC mix (for BPM & Beat/Meter tracking)
-    if y_drums is not None and _rms(y_drums) > 1.5e-3:
-        if "Drums" not in used_stems:
-            used_stems.insert(0, "Drums")
-        rhythm_parts: list[tuple[np.ndarray, float]] = [(y_drums, 0.80)]
-        if y_bass is not None and _rms(y_bass) > 5e-4:
-            rhythm_parts.append((y_bass, 0.15))
-        if y_harm is not None:
-            rhythm_parts.append((y_harm, 0.12))
-        y_rhythm = _align_and_mix(rhythm_parts)
-    elif y_rhythm is None and y_harm is not None:
-        y_rhythm = y_harm
+    # 2. Build INSTRUMENTAL track for BPM & Beat/Meter tracking
+    # Priority 1: Direct Instrumental stem (2-stem / 3-stem chain)
+    # Priority 2: Full reconstructed Instrumental (1:1 mix of all non-vocal stems in 4/6-stem mode)
+    # Priority 3: Original source fallback (only if no instrumental/non-vocal stems exist)
+    y_rhythm: np.ndarray | None = None
+    bpm_source = "Original"
+    bpm_stems: list[str] = []
 
-    # 3. Fallback to original source audio if no stems were usable
+    if y_inst is not None:
+        y_rhythm = y_inst
+        bpm_source = "Instrumental"
+        bpm_stems = ["Instrumental"]
+        _record_used("Instrumental")
+    else:
+        inst_parts: list[tuple[str, np.ndarray]] = []
+        for orig_name, lower_name, _ in stem_entries:
+            if _is_vocal_stem(lower_name):
+                continue
+            y = _get(orig_name)
+            if y is not None and _rms(y) > 1e-4:
+                inst_parts.append((orig_name, y))
+
+        if inst_parts:
+            y_rhythm = _align_and_mix([(y, 1.0) for _, y in inst_parts])
+            bpm_source = "Instrumental"
+            bpm_stems = [name for name, _ in inst_parts]
+            for name in bpm_stems:
+                _record_used(name)
+            if y_harm is None:
+                y_harm = y_rhythm
+                suppress_percussion = True
+
+    # 3. Fallback to original source audio if no instrumental/non-vocal stems were usable
     if y_harm is None or y_rhythm is None:
-        src_path = fallback_path or next(iter(stem_map.values()), None)
+        src_path = fallback_path or (stem_entries[0][2] if stem_entries else None)
         if not src_path or not Path(src_path).exists():
             raise FileNotFoundError("No readable audio files provided for music analysis.")
         y_src = _load_mono(src_path, target_sr=ANALYSIS_SR, max_sec=MAX_ANALYSIS_SEC)
@@ -917,8 +993,10 @@ def analyze_stems(
             suppress_percussion = True
         if y_rhythm is None:
             y_rhythm = y_src
+            bpm_source = "Original"
+            bpm_stems = ["Original"]
         if not used_stems:
-            used_stems.append("Original")
+            _record_used("Original")
 
     # 4. Run Key, BPM, and Time Signature analysis
     key_info, chroma_norm = _detect_key(
@@ -965,6 +1043,8 @@ def analyze_stems(
         "half_bpm": round(bpm / 2.0, 1),
         "double_bpm": round(bpm * 2.0, 1),
         "bpm_confidence": bpm_conf,
+        "bpm_source": bpm_source,
+        "bpm_stems": bpm_stems,
         "time_signature": meter_info["time_signature"],
         "beats_per_bar": meter_info["beats_per_bar"],
         "beat_unit": meter_info["beat_unit"],
