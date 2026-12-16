@@ -161,6 +161,67 @@ html, body {
 .menu-sys {
   padding-top: 12px;
   border-top: 1px solid var(--line);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.menu-version-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--muted);
+}
+
+/* ── Topbar Auto-Update Pill ────────────────────────────── */
+.pill-update {
+  cursor: pointer;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--fg);
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: background 0.18s, border-color 0.18s, transform 0.15s, box-shadow 0.2s;
+}
+
+.pill-update:hover {
+  background: rgba(255, 255, 255, 0.14);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+
+.pill-update.is-downloading .dot {
+  background: #8bc8f5;
+  box-shadow: 0 0 8px rgba(139, 200, 245, 0.8);
+  animation: updatePulse 1.4s ease-in-out infinite;
+}
+
+.pill-update.is-ready {
+  background: rgba(124, 224, 163, 0.14);
+  border-color: rgba(124, 224, 163, 0.42);
+  box-shadow: 0 0 18px rgba(124, 224, 163, 0.16);
+}
+
+.pill-update.is-ready:hover {
+  background: rgba(124, 224, 163, 0.22);
+  border-color: rgba(124, 224, 163, 0.62);
+}
+
+.pill-update.is-ready .dot {
+  background: var(--ok);
+  box-shadow: 0 0 9px var(--ok);
+}
+
+@keyframes updatePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.45; transform: scale(0.82); }
+}
+
+.menu-btn.has-update {
+  border-color: rgba(124, 224, 163, 0.4);
+  background: rgba(124, 224, 163, 0.1);
+  color: var(--fg);
 }
 
 .sys-status {
@@ -1270,6 +1331,108 @@ html, body {
   font-size: 14px;
 }
 
+/* ── Update Modal ───────────────────────────────────────── */
+.update-modal-card {
+  width: min(560px, 100%);
+}
+
+.update-version-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.update-ver-chip {
+  font-family: var(--mono);
+  font-size: 12px;
+  padding: 3px 9px;
+  border-radius: var(--r-pill);
+  background: rgba(255, 255, 255, 0.07);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  color: var(--soft);
+}
+
+.update-ver-chip.update-ver-new {
+  background: rgba(124, 224, 163, 0.15);
+  border-color: rgba(124, 224, 163, 0.4);
+  color: var(--ok);
+  font-weight: 600;
+}
+
+.update-ver-arrow {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.update-size-label {
+  font-size: 12px;
+  color: var(--muted);
+  margin-left: 2px;
+}
+
+.update-notes-box {
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 14px 16px;
+  border-radius: 16px;
+  background: rgba(0, 0, 0, 0.24);
+  border: 1px solid var(--line);
+  font-size: 13px;
+  line-height: 1.65;
+  color: var(--fg-2);
+  white-space: pre-wrap;
+  word-break: break-word;
+  user-select: text;
+}
+
+.update-notes-box .notes-heading {
+  font-weight: 600;
+  color: var(--fg);
+  margin-top: 6px;
+  margin-bottom: 4px;
+}
+
+.update-notes-box .notes-heading:first-child {
+  margin-top: 0;
+}
+
+.update-notes-box .notes-item {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.update-notes-box .notes-bullet {
+  color: var(--muted);
+  flex-shrink: 0;
+}
+
+.update-progress-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.update-progress-meta {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  font-size: 12px;
+  color: var(--soft);
+}
+
+.update-warn-note {
+  font-size: 12.5px;
+  line-height: 1.5;
+  color: #f6c478;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: rgba(246, 196, 120, 0.08);
+  border: 1px solid rgba(246, 196, 120, 0.24);
+}
+
 /* ── Global Drag Overlay ────────────────────────────────── */
 .drag-overlay {
   position: fixed;
@@ -1354,7 +1517,8 @@ html, body {
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .music-dot {
+  .music-dot,
+  .pill-update.is-downloading .dot {
     animation: none !important;
   }
 }

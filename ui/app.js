@@ -3,6 +3,7 @@
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
 const dialog = window.__TAURI__.dialog;
+const opener = window.__TAURI__.opener;
 
 const STEM_COLORS = {
   "Lead Vocals": "#8bc8f5",
@@ -112,6 +113,18 @@ const state = {
   dialogCategory: "vocal_inst",
   pendingPresetId: null,
 
+  // Auto-updater state
+  appVersion: "",
+  update: {
+    status: "idle", // idle | checking | available | downloading | verifying | ready | installing
+    info: null,
+    downloaded: 0,
+    total: 0,
+    percent: 0,
+    dialogOpen: false,
+    notifiedVersion: null,
+  },
+
   // Hover preview state (synchronized across all lanes)
   hoverFrac: null,
   hoverLaneIdx: -1,
@@ -143,6 +156,11 @@ const el = {
   pillOnnx: document.getElementById("pill-onnx"),
   onnxLabel: document.getElementById("onnx-label"),
   btnUnloadVram: document.getElementById("btn-unload-vram"),
+  btnCheckUpdate: document.getElementById("btn-check-update"),
+  btnCheckUpdateLabel: document.getElementById("btn-check-update-label"),
+  appVersionLabel: document.getElementById("app-version-label"),
+  btnUpdatePill: document.getElementById("btn-update-pill"),
+  updatePillLabel: document.getElementById("update-pill-label"),
   btnOpenOutput: document.getElementById("btn-open-output"),
   btnMore: document.getElementById("btn-more"),
   moreMenu: document.getElementById("more-menu"),
@@ -238,6 +256,23 @@ const el = {
   presetList: document.getElementById("preset-list"),
   btnDialogReset: document.getElementById("btn-dialog-reset"),
   btnDialogApply: document.getElementById("btn-dialog-apply"),
+
+  updateDialog: document.getElementById("update-dialog"),
+  updateDialogTitle: document.getElementById("update-dialog-title"),
+  updateVerCurrent: document.getElementById("update-ver-current"),
+  updateVerLatest: document.getElementById("update-ver-latest"),
+  updateSizeLabel: document.getElementById("update-size-label"),
+  btnCloseUpdate: document.getElementById("btn-close-update"),
+  updateNotesBox: document.getElementById("update-notes-box"),
+  updateProgressWrap: document.getElementById("update-progress-wrap"),
+  updateProgressFill: document.getElementById("update-progress-fill"),
+  updateProgressText: document.getElementById("update-progress-text"),
+  updateProgressPct: document.getElementById("update-progress-pct"),
+  updateBusyNote: document.getElementById("update-busy-note"),
+  updateDevNote: document.getElementById("update-dev-note"),
+  btnUpdateGithub: document.getElementById("btn-update-github"),
+  btnUpdateLater: document.getElementById("btn-update-later"),
+  btnUpdateAction: document.getElementById("btn-update-action"),
 
   dragOverlay: document.getElementById("drag-overlay"),
   toastRoot: document.getElementById("toast-root"),
@@ -618,6 +653,7 @@ function updateSidebarState() {
   el.transportBar.classList.toggle("hidden", !showTransport);
   el.transportBar.classList.toggle("is-processing", busy);
   el.transportRight.classList.toggle("hidden", busy);
+  renderUpdateUI();
   el.btnAb.classList.toggle("hidden", busy);
   el.btnStop.classList.toggle("hidden", busy);
   el.transportLockedNote.classList.toggle("hidden", !busy);
@@ -1641,6 +1677,7 @@ function setLanguage(nextLang) {
   updatePlayIcon();
   updateAbButton();
   renderMusicInfo();
+  renderUpdateUI();
   if (state.dialogOpen) renderDialogPresets();
   if (state.stems.length) {
     renderStemLanes();
@@ -1850,14 +1887,371 @@ el.btnUnloadVram.addEventListener("click", async () => {
   }
 });
 
+// =====================================================================
+// Auto-Updater (GitHub Releases -> Background Download -> Silent Restart)
+// =====================================================================
+function fmtBytes(bytes) {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 MB";
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) return `${mb.toFixed(1)} MB`;
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+function appendFormattedInline(parent, text) {
+  const parts = String(text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+  for (const part of parts) {
+    if (!part) continue;
+    if (part.startsWith("**") && part.endsWith("**") && part.length > 4) {
+      const strong = document.createElement("strong");
+      strong.textContent = part.slice(2, -2);
+      parent.appendChild(strong);
+    } else if (part.startsWith("`") && part.endsWith("`") && part.length > 2) {
+      const code = document.createElement("code");
+      code.textContent = part.slice(1, -1);
+      parent.appendChild(code);
+    } else {
+      parent.appendChild(document.createTextNode(part));
+    }
+  }
+}
+
+function renderReleaseNotes(box, rawText) {
+  if (!box) return;
+  box.textContent = "";
+  const cleaned = String(rawText || "").replace(/\r\n/g, "\n").trim();
+  if (!cleaned) {
+    const p = document.createElement("p");
+    p.textContent = t("update.notesEmpty");
+    box.appendChild(p);
+    return;
+  }
+
+  for (const rawLine of cleaned.split("\n")) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    if (/^#{1,4}\s+/.test(line)) {
+      const h = document.createElement("div");
+      h.className = "notes-heading";
+      h.textContent = line.replace(/^#{1,4}\s+/, "");
+      box.appendChild(h);
+    } else if (/^[-*•]\s+/.test(line)) {
+      const row = document.createElement("div");
+      row.className = "notes-item";
+      const bullet = document.createElement("span");
+      bullet.className = "notes-bullet";
+      bullet.textContent = "•";
+      const copy = document.createElement("span");
+      appendFormattedInline(copy, line.replace(/^[-*•]\s+/, ""));
+      row.append(bullet, copy);
+      box.appendChild(row);
+    } else {
+      const p = document.createElement("div");
+      appendFormattedInline(p, line);
+      box.appendChild(p);
+    }
+  }
+}
+
+function openUpdateDialog() {
+  if (!state.update.info?.has_update) return;
+  closeMoreMenu();
+  state.update.dialogOpen = true;
+  renderUpdateUI();
+  el.updateDialog?.classList.remove("hidden");
+}
+
+function closeUpdateDialog() {
+  state.update.dialogOpen = false;
+  el.updateDialog?.classList.add("hidden");
+}
+
+function renderUpdateUI() {
+  const u = state.update;
+  const info = u.info;
+  const ver = state.appVersion || info?.current_version || "";
+  if (el.appVersionLabel) {
+    el.appVersionLabel.textContent = ver ? `v${ver}` : "—";
+  }
+
+  // More menu button
+  if (el.btnCheckUpdate && el.btnCheckUpdateLabel) {
+    const isReady = u.status === "ready" && info?.latest_version;
+    const isChecking = u.status === "checking";
+    el.btnCheckUpdate.disabled = isChecking || u.status === "installing";
+    el.btnCheckUpdate.classList.toggle("has-update", Boolean(isReady));
+    if (isReady) {
+      el.btnCheckUpdateLabel.textContent = t("menu.updateReady", { version: info.latest_version });
+    } else if (isChecking) {
+      el.btnCheckUpdateLabel.textContent = t("menu.checkingUpdate");
+    } else {
+      el.btnCheckUpdateLabel.textContent = t("menu.checkUpdate");
+    }
+  }
+
+  // Topbar pill
+  if (el.btnUpdatePill && el.updatePillLabel) {
+    const showPill =
+      info?.has_update &&
+      (u.status === "downloading" ||
+        u.status === "verifying" ||
+        u.status === "ready" ||
+        u.status === "available" ||
+        u.status === "installing");
+    el.btnUpdatePill.classList.toggle("hidden", !showPill);
+    el.btnUpdatePill.classList.toggle(
+      "is-downloading",
+      u.status === "downloading" || u.status === "verifying" || u.status === "installing"
+    );
+    el.btnUpdatePill.classList.toggle("is-ready", u.status === "ready");
+    el.btnUpdatePill.title = t("update.pill.title");
+
+    if (showPill && info) {
+      if (u.status === "downloading") {
+        el.updatePillLabel.textContent = t("update.pill.downloading", {
+          version: info.latest_version,
+          pct: Math.round(u.percent || 0),
+        });
+      } else if (u.status === "verifying") {
+        el.updatePillLabel.textContent = t("update.pill.verifying", {
+          version: info.latest_version,
+        });
+      } else if (u.status === "installing") {
+        el.updatePillLabel.textContent = t("update.installing");
+      } else {
+        el.updatePillLabel.textContent = t("update.pill.ready", {
+          version: info.latest_version,
+        });
+      }
+    }
+  }
+
+  // Modal contents
+  if (!el.updateDialog || !info) return;
+  if (el.updateDialogTitle) {
+    el.updateDialogTitle.textContent =
+      u.status === "ready" ? t("update.dialog.titleReady") : t("update.dialog.title");
+  }
+  if (el.updateVerCurrent) el.updateVerCurrent.textContent = `v${info.current_version}`;
+  if (el.updateVerLatest) el.updateVerLatest.textContent = `v${info.latest_version}`;
+  if (el.updateSizeLabel) {
+    el.updateSizeLabel.textContent = info.asset_size ? fmtBytes(info.asset_size) : "";
+  }
+  if (u.dialogOpen) {
+    renderReleaseNotes(el.updateNotesBox, info.release_notes);
+  }
+
+  const showProgress = u.status === "downloading" || u.status === "verifying";
+  el.updateProgressWrap?.classList.toggle("hidden", !showProgress);
+  if (showProgress) {
+    const pct = Math.max(0, Math.min(100, Math.round(u.percent || 0)));
+    if (el.updateProgressFill) el.updateProgressFill.style.width = `${pct}%`;
+    if (el.updateProgressPct) el.updateProgressPct.textContent = `${pct}%`;
+    if (el.updateProgressText) {
+      el.updateProgressText.textContent =
+        u.status === "verifying"
+          ? t("update.verifying")
+          : t("update.downloading", {
+              done: fmtBytes(u.downloaded),
+              total: fmtBytes(u.total || info.asset_size || 0),
+            });
+    }
+  }
+
+  const busy = state.isSeparating;
+  const devMode = Boolean(info.is_dev_mode);
+  el.updateBusyNote?.classList.toggle("hidden", !busy);
+  el.updateDevNote?.classList.toggle("hidden", !devMode);
+
+  if (el.btnUpdateAction) {
+    if (u.status === "ready") {
+      el.btnUpdateAction.textContent = t("update.restartNow");
+      el.btnUpdateAction.disabled = busy || devMode;
+    } else if (u.status === "installing") {
+      el.btnUpdateAction.textContent = t("update.installing");
+      el.btnUpdateAction.disabled = true;
+    } else if (u.status === "downloading" || u.status === "verifying") {
+      el.btnUpdateAction.textContent = t("update.restartNow");
+      el.btnUpdateAction.disabled = true;
+    } else {
+      el.btnUpdateAction.textContent = t("update.downloadNow");
+      el.btnUpdateAction.disabled = !info.download_url;
+    }
+  }
+}
+
+async function startUpdateDownload(info, { silent = true } = {}) {
+  if (!info?.download_url || !info?.asset_name) return;
+  if (state.update.status === "downloading" || state.update.status === "verifying" || state.update.status === "ready") {
+    return;
+  }
+
+  state.update.status = "downloading";
+  state.update.downloaded = 0;
+  state.update.total = info.asset_size || 0;
+  state.update.percent = 0;
+  renderUpdateUI();
+
+  if (!silent) {
+    toast(t("update.toast.downloading", { version: info.latest_version }), "info");
+  }
+
+  try {
+    await invoke("download_update", {
+      req: {
+        version: info.latest_version,
+        download_url: info.download_url,
+        asset_name: info.asset_name,
+        asset_size: info.asset_size ?? null,
+        sha256: info.sha256 ?? null,
+      },
+    });
+    state.update.status = "ready";
+    state.update.percent = 100;
+    renderUpdateUI();
+    if (state.update.notifiedVersion !== info.latest_version) {
+      state.update.notifiedVersion = info.latest_version;
+      toast(t("update.toast.ready", { version: info.latest_version }), "ok");
+    }
+  } catch (err) {
+    state.update.status = "available";
+    renderUpdateUI();
+    if (!silent) {
+      toast(t("update.toast.downloadFailed", { msg: err }), "err");
+    }
+  }
+}
+
+async function checkForUpdates({ silent = true, autoDownload = true } = {}) {
+  if (state.update.status === "checking" || state.update.status === "downloading" || state.update.status === "installing") {
+    return;
+  }
+  const prevStatus = state.update.status;
+  if (prevStatus !== "ready") {
+    state.update.status = "checking";
+    renderUpdateUI();
+  }
+
+  try {
+    const info = await invoke("check_for_update");
+    state.appVersion = info.current_version || state.appVersion;
+    state.update.info = info;
+
+    if (!info.has_update) {
+      state.update.status = "idle";
+      renderUpdateUI();
+      if (!silent) {
+        toast(t("update.toast.upToDate", { version: info.current_version }), "ok");
+      }
+      return;
+    }
+
+    if (info.ready) {
+      state.update.status = "ready";
+      state.update.percent = 100;
+      renderUpdateUI();
+      if (state.update.notifiedVersion !== info.latest_version) {
+        state.update.notifiedVersion = info.latest_version;
+        toast(t("update.toast.ready", { version: info.latest_version }), "ok");
+      }
+      if (!silent) openUpdateDialog();
+      return;
+    }
+
+    state.update.status = "available";
+    renderUpdateUI();
+    if (!silent) openUpdateDialog();
+    if (autoDownload && info.download_url) {
+      startUpdateDownload(info, { silent });
+    }
+  } catch (err) {
+    state.update.status = prevStatus === "ready" ? "ready" : "idle";
+    renderUpdateUI();
+    if (!silent) {
+      toast(t("update.toast.checkFailed", { msg: err }), "err");
+    }
+  }
+}
+
+async function triggerInstallAndRestart() {
+  const u = state.update;
+  if (!u.info?.has_update || state.isSeparating || u.info.is_dev_mode) return;
+  if (u.status !== "ready") {
+    await startUpdateDownload(u.info, { silent: false });
+    return;
+  }
+
+  u.status = "installing";
+  renderUpdateUI();
+  try {
+    await invoke("install_update_and_restart", { lang: LANG });
+  } catch (err) {
+    u.status = "ready";
+    renderUpdateUI();
+    toast(t("toast.error", { msg: err }), "err");
+  }
+}
+
+async function initAppVersionAndUpdater() {
+  try {
+    const ver = await invoke("get_app_version");
+    state.appVersion = ver;
+    renderUpdateUI();
+
+    const prevVer = localStorage.getItem("uvr.lastAppVersion");
+    if (prevVer && prevVer !== ver) {
+      toast(t("update.toast.updated", { version: ver }), "ok");
+    }
+    localStorage.setItem("uvr.lastAppVersion", ver);
+  } catch {}
+
+  // Silent background check shortly after launch + periodic check every 6 hours
+  setTimeout(() => {
+    checkForUpdates({ silent: true, autoDownload: true });
+  }, 2500);
+
+  setInterval(() => {
+    checkForUpdates({ silent: true, autoDownload: true });
+  }, 6 * 60 * 60 * 1000);
+}
+
+el.btnUpdatePill?.addEventListener("click", () => {
+  openUpdateDialog();
+});
+
+el.btnCheckUpdate?.addEventListener("click", () => {
+  closeMoreMenu();
+  if (state.update.status === "ready" && state.update.info?.has_update) {
+    openUpdateDialog();
+  } else {
+    checkForUpdates({ silent: false, autoDownload: true });
+  }
+});
+
+el.btnCloseUpdate?.addEventListener("click", closeUpdateDialog);
+el.btnUpdateLater?.addEventListener("click", closeUpdateDialog);
+el.updateDialog?.addEventListener("click", (e) => {
+  if (e.target === el.updateDialog) closeUpdateDialog();
+});
+el.btnUpdateAction?.addEventListener("click", triggerInstallAndRestart);
+el.btnUpdateGithub?.addEventListener("click", () => {
+  const url = state.update.info?.release_url;
+  if (!url) return;
+  if (opener?.openUrl) {
+    opener.openUrl(url).catch(() => window.open(url, "_blank"));
+  } else {
+    window.open(url, "_blank");
+  }
+});
+
 // Keyboard shortcuts (Space, O, R, 1-6, Escape)
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (state.update.dialogOpen) closeUpdateDialog();
     if (state.dialogOpen) closeModelDialog();
     if (state.menuOpen) closeMoreMenu();
     return;
   }
-  if (state.dialogOpen) return;
+  if (state.dialogOpen || state.update.dialogOpen) return;
   if (e.target.tagName === "INPUT" || e.target.tagName === "TEXTAREA") return;
 
   if (e.code === "Space" && state.stems.length && !state.isSeparating) {
@@ -1912,6 +2306,18 @@ async function setupListeners() {
     const pct = typeof p.percent === "number" ? p.percent : parseFloat(el.progressFill.style.width) || 10;
     setProgressUI(pct, friendly, p.message || "");
   });
+
+  await listen("update-progress", (event) => {
+    const p = event.payload;
+    if (!p) return;
+    if (p.stage === "downloading" || p.stage === "verifying" || p.stage === "ready") {
+      state.update.status = p.stage;
+    }
+    if (typeof p.downloaded === "number") state.update.downloaded = p.downloaded;
+    if (typeof p.total === "number") state.update.total = p.total;
+    if (typeof p.percent === "number") state.update.percent = p.percent;
+    renderUpdateUI();
+  });
 }
 
 // Bootstrap
@@ -1920,5 +2326,6 @@ async function setupListeners() {
   renderFormatUI();
   updateSidebarState();
   await setupListeners();
+  initAppVersionAndUpdater();
   await initSystem();
 })();

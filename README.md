@@ -28,4 +28,13 @@ Produces `dist\UTWO-UVR-Studio-Setup-<version>.exe`, a rustup-style console inst
 - Embeds the app, the worker sources, `setup.bat` and `uv.exe` (~20 MB). Needs `uv` on PATH when building.
 - Installs per-user to `%LOCALAPPDATA%\Programs\UTWO UVR Studio` (no admin), then runs `setup.bat /silent` to set up the AI engine for the detected GPU (CUDA 12.8 or DirectML/CPU). Models still download on first use.
 - Adds Start menu shortcuts (app + "Set up AI engine") and an entry in Settings › Apps that runs `uninstall.exe`.
-- Flags: `-y` (no questions), `--dir <path>`, `--no-engine`, `--no-desktop`, `--lang th|en`, `--uninstall`.
+- Flags: `-y` (no questions), `--dir <path>`, `--no-engine`, `--no-desktop`, `--lang th|en`, `--update`, `--relaunch`, `--uninstall`.
+
+## Auto-Update & Releasing a New Version
+Installed copies check GitHub Releases (`ArmZOfficial/UVR-STUDIO`) automatically in the background, download & SHA-256 verify the new installer, and show an **"Update ready"** button in the top bar (and in the `⋯` menu). Clicking **Restart to update** runs the installer silently (`--update`), skips reinstalling Python if dependencies haven't changed, and relaunches the updated app.
+
+To bump the version, rebuild the installer, push the tag, and publish a GitHub Release in one command:
+```powershell
+powershell -ExecutionPolicy Bypass -File release.ps1 -Bump patch -Notes "- Describe changes here"
+```
+*(Or specify `-Version 0.2.0`, `-Draft`, `-DryRun`, `-NotesFile notes.md`.)*

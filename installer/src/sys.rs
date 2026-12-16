@@ -4,17 +4,21 @@ use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
+use windows_sys::Win32::Foundation::{CloseHandle, WAIT_OBJECT_0};
 use windows_sys::Win32::Globalization::{GetUserDefaultLCID, GetUserDefaultUILanguage, GetUserGeoID, GEOCLASS_NATION};
 use windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
 use windows_sys::Win32::System::Console::{
-    GetConsoleMode, GetConsoleScreenBufferInfo, GetStdHandle, SetConsoleCP, SetConsoleMode,
-    SetConsoleOutputCP, SetConsoleTitleW, CONSOLE_SCREEN_BUFFER_INFO,
+    AllocConsole, GetConsoleMode, GetConsoleScreenBufferInfo, GetConsoleWindow, GetStdHandle,
+    SetConsoleCP, SetConsoleMode, SetConsoleOutputCP, SetConsoleTitleW, CONSOLE_SCREEN_BUFFER_INFO,
     ENABLE_PROCESSED_OUTPUT, ENABLE_VIRTUAL_TERMINAL_PROCESSING, STD_OUTPUT_HANDLE,
 };
 use windows_sys::Win32::System::Registry::{
     RegDeleteTreeW, RegGetValueW, RegSetKeyValueW, HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE,
     REG_DWORD, REG_SZ, RRF_RT_REG_SZ,
 };
+use windows_sys::Win32::System::Threading::{OpenProcess, WaitForSingleObject};
+
+const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
 
 pub const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 pub const DETACHED_PROCESS: u32 = 0x0000_0008;
@@ -37,6 +41,51 @@ pub fn init_console(title: &str) {
         }
         SetConsoleTitleW(wide(title).as_ptr());
     }
+}
+
+/// Allocate a console window if launched with CREATE_NO_WINDOW and we need to show progress/errors.
+pub fn ensure_console(title: &str) {
+    unsafe {
+        if GetConsoleWindow().is_null() {
+            AllocConsole();
+        }
+    }
+    init_console(title);
+}
+
+/// Wait up to `timeout_ms` for a Windows process ID to exit cleanly.
+pub fn wait_for_pid(pid: u32, timeout_ms: u32) -> bool {
+    if pid == 0 {
+        return true;
+    }
+    unsafe {
+        let h = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+        if h.is_null() {
+            return true; // already exited
+        }
+        let res = WaitForSingleObject(h, timeout_ms);
+        CloseHandle(h);
+        res == WAIT_OBJECT_0
+    }
+}
+
+/// Check if a desktop shortcut already exists so `--update` preserves user preference.
+pub fn has_desktop_shortcut(name: &str) -> bool {
+    if let Some(profile) = std::env::var_os("USERPROFILE").map(PathBuf::from) {
+        if profile.join("Desktop").join(format!("{name}.lnk")).exists() {
+            return true;
+        }
+    }
+    let script = "Test-Path -LiteralPath (Join-Path ([Environment]::GetFolderPath('Desktop')) $env:N)";
+    Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script])
+        .env("N", format!("{name}.lnk"))
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().eq_ignore_ascii_case("True"))
+        .unwrap_or(false)
 }
 
 pub fn term_width() -> usize {

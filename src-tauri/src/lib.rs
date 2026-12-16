@@ -1,5 +1,6 @@
 mod audio;
 mod onnx_bridge;
+mod updater;
 mod worker;
 
 use audio::{AudioInfo, MixExportResult, MixStemInput, WaveformData};
@@ -10,12 +11,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tauri::http::{header, Response, StatusCode};
 use tauri::{AppHandle, State};
+use updater::{DownloadUpdateRequest, ReadyUpdate, UpdateInfo, UpdaterState};
 use worker::WorkerManager;
 
 struct AppState {
     worker: Arc<WorkerManager>,
     project_root: PathBuf,
     active_job_dir: Arc<tokio::sync::Mutex<Option<PathBuf>>>,
+    updater: Arc<UpdaterState>,
 }
 
 #[derive(Debug, Serialize)]
@@ -24,6 +27,7 @@ struct SystemStatus {
     onnx_cpp: OnnxNativeStatus,
     project_root: String,
     default_output_dir: String,
+    app_version: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -152,6 +156,7 @@ async fn get_system_status(
         onnx_cpp,
         project_root: state.project_root.to_string_lossy().to_string(),
         default_output_dir: default_output_dir.to_string_lossy().to_string(),
+        app_version: updater::CURRENT_VERSION.to_string(),
     })
 }
 
@@ -318,6 +323,35 @@ async fn export_custom_mix(
 }
 
 #[tauri::command]
+fn get_app_version() -> String {
+    updater::CURRENT_VERSION.to_string()
+}
+
+#[tauri::command]
+async fn check_for_update(state: State<'_, AppState>) -> Result<UpdateInfo, String> {
+    updater::check_for_update(&state.project_root, &state.updater).await
+}
+
+#[tauri::command]
+async fn download_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    req: DownloadUpdateRequest,
+) -> Result<ReadyUpdate, String> {
+    updater::download_update(&app, &state.updater, req).await
+}
+
+#[tauri::command]
+async fn install_update_and_restart(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    lang: Option<String>,
+) -> Result<(), String> {
+    updater::install_update_and_restart(&app, &state.project_root, &state.worker, &state.updater, lang)
+        .await
+}
+
+#[tauri::command]
 fn open_in_explorer(path: String) -> Result<(), String> {
     #[cfg(target_os = "windows")]
     {
@@ -369,6 +403,7 @@ pub fn run() {
             worker: worker_mgr,
             project_root,
             active_job_dir: Arc::new(tokio::sync::Mutex::new(None)),
+            updater: Arc::new(UpdaterState::new()),
         })
         // High-speed local audio streaming protocol for Web Audio API mixer (`http://stem.localhost/audio?path=...`)
         .register_uri_scheme_protocol("stem", |_ctx, request| {
@@ -421,6 +456,10 @@ pub fn run() {
             read_audio_bytes,
             export_custom_mix,
             open_in_explorer,
+            get_app_version,
+            check_for_update,
+            download_update,
+            install_update_and_restart,
         ])
         .build(tauri::generate_context!())
         .expect("error while building UTWO UVR Studio");

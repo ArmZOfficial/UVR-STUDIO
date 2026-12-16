@@ -23,6 +23,9 @@ symphonia = { version = "0.5", features = ["all"] }
 hound = "3.5"
 libloading = "0.8"
 urlencoding = "2.1"
+reqwest = { version = "0.12", default-features = false, features = ["native-tls", "json", "stream"] }
+futures-util = "0.3"
+sha2 = "0.10"
 
 [profile.release]
 opt-level = 3

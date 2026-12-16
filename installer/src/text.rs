@@ -36,6 +36,7 @@ pub struct T {
     pub engine_ok: &'static str,
     pub engine_fail: &'static str,
     pub engine_skipped: &'static str,
+    pub engine_unchanged: &'static str,
     pub vcredist_busy: &'static str,
     pub vcredist_ok: &'static str,
     pub vcredist_warn: &'static str,
@@ -96,6 +97,7 @@ pub const EN: T = T {
     engine_fail: "The AI engine didn't finish setting up. Check your internet connection,\n\
                   then open \"UVR Studio - Set up AI engine\" from the Start menu.",
     engine_skipped: "Skipped. Open \"UVR Studio - Set up AI engine\" from the Start menu before separating songs.",
+    engine_unchanged: "AI engine is already up to date",
     vcredist_busy: "Installing Microsoft Visual C++ Runtime (required by PyTorch)",
     vcredist_ok: "Visual C++ Runtime ready",
     vcredist_warn: "Could not install Visual C++ Redistributable x64 automatically. If the AI engine fails to start, install it from https://aka.ms/vs/17/release/vc_redist.x64.exe",
@@ -156,6 +158,7 @@ pub const TH: T = T {
     engine_fail: "ติดตั้ง AI engine ไม่สำเร็จ ลองเช็กอินเทอร์เน็ต\n\
                   แล้วเปิด \"UVR Studio - Set up AI engine\" จาก Start menu อีกครั้ง",
     engine_skipped: "ข้ามไปก่อน เปิด \"UVR Studio - Set up AI engine\" จาก Start menu ก่อนเริ่มแยกเพลง",
+    engine_unchanged: "AI engine เป็นเวอร์ชันล่าสุดอยู่แล้ว",
     vcredist_busy: "กำลังติดตั้ง Microsoft Visual C++ Runtime (จำเป็นสำหรับ PyTorch)",
     vcredist_ok: "Visual C++ Runtime พร้อมใช้งาน",
     vcredist_warn: "ติดตั้ง Visual C++ Redistributable x64 อัตโนมัติไม่สำเร็จ หาก AI engine เปิดไม่ขึ้น ให้ติดตั้งจาก https://aka.ms/vs/17/release/vc_redist.x64.exe",

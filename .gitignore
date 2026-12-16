@@ -17,6 +17,7 @@ models/
 # user results / logs
 output/
 setup-log.txt
+update-log.txt
 worker-crash.log
 
 # misc

@@ -22,6 +22,11 @@
       </div>
 
       <div class="topbar-right">
+        <button id="btn-update-pill" class="pill pill-update hidden" type="button" title="">
+          <span class="dot"></span>
+          <span id="update-pill-label"></span>
+        </button>
+
         <div id="lang-selector" class="seg seg-lang" role="group" aria-label="ภาษา">
           <button type="button" data-lang="th" aria-pressed="true" data-i18n="lang.th">ไทย</button>
           <button type="button" data-lang="en" aria-pressed="false" data-i18n="lang.en">EN</button>
@@ -70,7 +75,15 @@
             คืนหน่วยความจำการ์ดจอ
           </button>
 
+          <button id="btn-check-update" class="btn-ghost menu-btn" type="button">
+            <span id="btn-check-update-label" data-i18n="menu.checkUpdate">ตรวจสอบอัปเดต</span>
+          </button>
+
           <div class="menu-sys">
+            <div class="menu-version-row">
+              <span data-i18n="menu.version">เวอร์ชัน</span>
+              <span id="app-version-label" class="tabnum">—</span>
+            </div>
             <span id="pill-onnx" class="sys-status">
               <span class="dot"></span>
               <span id="onnx-label">สถานะระบบ: กำลังตรวจสอบ…</span>
@@ -418,6 +431,60 @@
           <div class="modal-actions">
             <button id="btn-dialog-reset" class="btn-ghost" type="button" data-i18n="model.dialog.reset">กลับไปใช้ที่แนะนำ</button>
             <button id="btn-dialog-apply" class="btn-primary btn-apply" type="button" data-i18n="model.dialog.apply">ใช้โมเดลนี้</button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Update Dialog -->
+    <div id="update-dialog" class="modal-backdrop hidden" role="presentation">
+      <div class="glass pop modal-card update-modal-card" role="dialog" aria-modal="true" data-i18n-aria="update.dialog.title" aria-label="อัปเดตเวอร์ชันใหม่">
+        <div class="modal-head">
+          <div>
+            <h2 id="update-dialog-title" class="modal-title" data-i18n="update.dialog.title">มีเวอร์ชันใหม่พร้อมใช้งาน</h2>
+            <div class="update-version-meta">
+              <span id="update-ver-current" class="update-ver-chip tabnum">v0.0.0</span>
+              <span class="update-ver-arrow" aria-hidden="true">→</span>
+              <span id="update-ver-latest" class="update-ver-chip update-ver-new tabnum">v0.0.0</span>
+              <span id="update-size-label" class="update-size-label tabnum"></span>
+            </div>
+          </div>
+          <button id="btn-close-update" class="btn-ghost btn-icon" type="button" data-i18n-aria="model.dialog.close" aria-label="ปิด">
+            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round">
+              <path d="M6 6l12 12M18 6 6 18"/>
+            </svg>
+          </button>
+        </div>
+
+        <div id="update-notes-box" class="update-notes-box"></div>
+
+        <div id="update-progress-wrap" class="update-progress-wrap hidden">
+          <div class="progress-track">
+            <div id="update-progress-fill" class="progress-fill"></div>
+          </div>
+          <div class="update-progress-meta">
+            <span id="update-progress-text"></span>
+            <span id="update-progress-pct" class="tabnum">0%</span>
+          </div>
+        </div>
+
+        <p id="update-busy-note" class="update-warn-note hidden" data-i18n="update.busyNote">
+          กำลังแยกเสียงอยู่ — รอให้เสร็จก่อนแล้วค่อยกดรีสตาร์ทเพื่ออัปเดต
+        </p>
+
+        <p id="update-dev-note" class="update-warn-note hidden" data-i18n="update.devNote">
+          กำลังรันจากโฟลเดอร์โค้ด (Git) — ระบบปิดการติดตั้งทับอัตโนมัติเพื่อป้องกันไฟล์โปรเจกต์ถูกเขียนทับ
+        </p>
+
+        <div class="modal-foot">
+          <button id="btn-update-github" class="link-btn" type="button" data-i18n="update.viewRelease">
+            ดูรายละเอียดบน GitHub
+          </button>
+          <div class="modal-actions">
+            <button id="btn-update-later" class="btn-ghost" type="button" data-i18n="update.later">ไว้ทีหลัง</button>
+            <button id="btn-update-action" class="btn-primary btn-apply" type="button" data-i18n="update.restartNow">
+              รีสตาร์ทเพื่ออัปเดต
+            </button>
           </div>
         </div>
       </div>

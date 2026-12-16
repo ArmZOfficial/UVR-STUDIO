@@ -36,6 +36,10 @@ static PAYLOAD: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/payload.deflat
 struct Args {
     yes: bool,
     uninstall: bool,
+    update: bool,
+    relaunch: bool,
+    self_delete: bool,
+    wait_pid: Option<u32>,
     no_engine: bool,
     no_desktop: bool,
     lang: Option<String>,
@@ -50,6 +54,15 @@ fn parse_args() -> Args {
         match arg.as_str() {
             "-y" | "--yes" => a.yes = true,
             "--uninstall" => a.uninstall = true,
+            "--update" => {
+                a.update = true;
+                a.yes = true;
+                a.relaunch = true;
+                a.self_delete = true;
+            }
+            "--relaunch" => a.relaunch = true,
+            "--self-delete" => a.self_delete = true,
+            "--wait-pid" => a.wait_pid = it.next().and_then(|s| s.parse::<u32>().ok()),
             "--no-engine" => a.no_engine = true,
             "--no-desktop" => a.no_desktop = true,
             "--lang" => a.lang = it.next(),
@@ -116,6 +129,8 @@ struct Opts {
     dir: PathBuf,
     engine: bool,
     desktop: bool,
+    is_update: bool,
+    wait_pid: Option<u32>,
 }
 
 fn main() {
@@ -141,6 +156,8 @@ fn print_help() {
     ui::para(
         "USAGE:  UTWO-UVR-Studio-Setup.exe [options]\n\n\
          -y, --yes        install with the default options, ask nothing\n\
+         --update         silent in-place update, skips unchanged AI engine, relaunches app\n\
+         --relaunch       launch UTWO UVR Studio when finished\n\
          --dir <path>     install folder\n\
          --no-engine      don't set up the AI engine now\n\
          --no-desktop     no desktop shortcut\n\
@@ -164,60 +181,88 @@ fn engine_present(dir: &Path) -> bool {
 // ── install ─────────────────────────────────────────────────────────────
 
 fn install(t: &T, args: &Args) -> i32 {
-    ui::banner(t.tagline, VERSION);
+    let dir = args.dir.clone().unwrap_or_else(default_dir);
+    let desktop = if args.no_desktop {
+        false
+    } else if args.update {
+        sys::has_desktop_shortcut(LNK_APP)
+    } else {
+        true
+    };
     let mut o = Opts {
-        dir: args.dir.clone().unwrap_or_else(default_dir),
+        dir,
         engine: !args.no_engine,
-        desktop: !args.no_desktop,
+        desktop,
+        is_update: args.update,
+        wait_pid: args.wait_pid,
     };
     let gpu = detect_gpu();
 
-    ui::heading(t.welcome);
-    ui::line("");
-    ui::para(t.intro);
-
-    loop {
-        show_options(t, &o, &gpu);
-        if args.yes {
-            break;
-        }
+    if !args.update {
+        ui::banner(t.tagline, VERSION);
+        ui::heading(t.welcome);
         ui::line("");
-        ui::menu(&[t.m_proceed, t.m_custom, t.m_cancel]);
-        match ui::prompt("").as_str() {
-            "" | "1" => break,
-            "2" => customize(t, &mut o),
-            "3" => {
-                ui::line("");
-                ui::line(&format!("  {}", ui::paint(ui::SOFT, t.cancelled)));
-                ui::wait_enter(t.press_close);
-                return 0;
+        ui::para(t.intro);
+
+        loop {
+            show_options(t, &o, &gpu);
+            if args.yes {
+                break;
             }
-            _ => {}
+            ui::line("");
+            ui::menu(&[t.m_proceed, t.m_custom, t.m_cancel]);
+            match ui::prompt("").as_str() {
+                "" | "1" => break,
+                "2" => customize(t, &mut o),
+                "3" => {
+                    ui::line("");
+                    ui::line(&format!("  {}", ui::paint(ui::SOFT, t.cancelled)));
+                    ui::wait_enter(t.press_close);
+                    return 0;
+                }
+                _ => {}
+            }
         }
     }
 
     match run_install(t, &o, &gpu) {
         Ok(engine_ready) => {
-            ui::line("");
-            if engine_ready {
-                ui::line(&format!("  {} {}", ui::paint(ui::OK, "✓"), ui::bold(ui::FG, t.done)));
-                ui::line(&format!("    {}", ui::paint(ui::MUTED, t.done_hint)));
-                if !args.yes {
-                    ui::wait_enter(t.press_launch);
-                    launch(&o.dir);
+            if !args.update {
+                ui::line("");
+                if engine_ready {
+                    ui::line(&format!("  {} {}", ui::paint(ui::OK, "✓"), ui::bold(ui::FG, t.done)));
+                    ui::line(&format!("    {}", ui::paint(ui::MUTED, t.done_hint)));
+                    if !args.yes {
+                        ui::wait_enter(t.press_launch);
+                        launch(&o.dir);
+                    }
+                } else {
+                    ui::line(&format!("  {} {}", ui::paint(ui::WARN, "!"), ui::bold(ui::FG, t.done_warn)));
+                    if !args.yes {
+                        ui::wait_enter(t.press_close);
+                    }
                 }
-            } else {
-                ui::line(&format!("  {} {}", ui::paint(ui::WARN, "!"), ui::bold(ui::FG, t.done_warn)));
-                if !args.yes {
-                    ui::wait_enter(t.press_close);
-                }
+            }
+            if args.relaunch {
+                launch(&o.dir);
+            }
+            if args.self_delete {
+                schedule_self_delete(&o.dir);
             }
             0
         }
         Err(e) => {
+            if args.update {
+                let _ = fs::write(
+                    o.dir.join("update-log.txt"),
+                    format!("Update to {VERSION} failed: {e}\n"),
+                );
+                sys::ensure_console("UTWO UVR Studio Update");
+                ui::banner(t.tagline, VERSION);
+            }
             ui::line("");
             ui::error(t.err, &e.to_string());
-            if !args.yes {
+            if !args.yes || args.update {
                 ui::wait_enter(t.press_close);
             }
             1
@@ -269,71 +314,120 @@ fn customize(t: &T, o: &mut Opts) {
     o.desktop = ui::ask_yes(t.q_desktop, true);
 }
 
+const ENGINE_DEP_FILES: &[&str] = &[
+    "worker/pyproject-cuda.toml",
+    "worker/pyproject-directml.toml",
+    "worker/uv-cuda.lock",
+];
+
+fn snapshot_files(dir: &Path, rels: &[&str]) -> Vec<Option<Vec<u8>>> {
+    rels.iter().map(|r| fs::read(dir.join(r)).ok()).collect()
+}
+
 /// Returns whether the AI engine is ready when done.
 fn run_install(t: &T, o: &Opts, gpu: &Gpu) -> io::Result<bool> {
     const STEPS: usize = 4;
     let dir = &o.dir;
 
     // 1. files
-    ui::step(1, STEPS, t.s_files);
+    if !o.is_update {
+        ui::step(1, STEPS, t.s_files);
+    }
+    if let Some(pid) = o.wait_pid {
+        sys::wait_for_pid(pid, 10_000);
+    }
     if sys::close_running_from(dir) {
-        ui::info(t.closing_app);
+        if !o.is_update {
+            ui::info(t.closing_app);
+        }
         thread::sleep(Duration::from_millis(800));
     }
+
+    let had_engine = engine_present(dir);
+    let prev_deps = if o.is_update {
+        Some(snapshot_files(dir, ENGINE_DEP_FILES))
+    } else {
+        None
+    };
+
     fs::create_dir_all(dir)?;
-    let n = extract(dir)?;
+    let n = extract(dir, !o.is_update)?;
     fs::create_dir_all(dir.join("models"))?;
     fs::create_dir_all(dir.join("output"))?;
     if let Ok(me) = std::env::current_exe() {
         let target = dir.join(UNINSTALLER);
         if !same_file(&me, &target) {
-            fs::copy(&me, &target)?;
+            copy_with_retry(&me, &target)?;
         }
     }
-    ui::ok(&t.files_ok.replace("{n}", &n.to_string()).replace("{dir}", &dir.display().to_string()));
+    if !o.is_update {
+        ui::ok(&t.files_ok.replace("{n}", &n.to_string()).replace("{dir}", &dir.display().to_string()));
+    }
+
+    let deps_changed = match prev_deps {
+        Some(prev) => snapshot_files(dir, ENGINE_DEP_FILES) != prev,
+        None => true,
+    };
+    let need_engine_sync = o.engine && (!o.is_update || !had_engine || deps_changed);
 
     // 2. AI engine (and Windows runtimes if missing)
-    ui::step(2, STEPS, t.s_engine);
-    if !sys::has_vcredist_x64() {
-        let live = ui::Live::start(t.vcredist_busy);
-        let ok = sys::install_vcredist_x64();
-        live.stop();
-        if ok {
-            ui::ok(t.vcredist_ok);
-        } else {
-            ui::warn(t.vcredist_warn);
-        }
+    if !o.is_update {
+        ui::step(2, STEPS, t.s_engine);
     }
-    if !sys::has_webview2() {
-        let live = ui::Live::start(t.webview2_busy);
-        let ok = sys::install_webview2();
-        live.stop();
-        if ok {
-            ui::ok(t.webview2_ok);
-        } else {
-            ui::warn(t.webview2_warn);
+    let engine_ready = if need_engine_sync {
+        if o.is_update {
+            // Dependency files changed or engine missing: show console progress so the user knows why it takes a moment.
+            sys::ensure_console("UTWO UVR Studio Update");
+            ui::banner(t.tagline, VERSION);
+            ui::step(2, STEPS, t.s_engine);
         }
-    }
-    let engine_ready = if o.engine {
+        if !sys::has_vcredist_x64() {
+            let live = ui::Live::start(t.vcredist_busy);
+            let ok = sys::install_vcredist_x64();
+            live.stop();
+            if ok {
+                ui::ok(t.vcredist_ok);
+            } else {
+                ui::warn(t.vcredist_warn);
+            }
+        }
+        if !sys::has_webview2() {
+            let live = ui::Live::start(t.webview2_busy);
+            let ok = sys::install_webview2();
+            live.stop();
+            if ok {
+                ui::ok(t.webview2_ok);
+            } else {
+                ui::warn(t.webview2_warn);
+            }
+        }
         ui::info(t.engine_note);
         run_engine(t, dir, gpu)
+    } else if o.is_update {
+        true
     } else {
-        ui::info(t.engine_skipped);
+        ui::info(if o.engine { t.engine_unchanged } else { t.engine_skipped });
         engine_present(dir)
     };
 
     // 3. shortcuts
-    ui::step(3, STEPS, t.s_shortcuts);
+    if !o.is_update {
+        ui::step(3, STEPS, t.s_shortcuts);
+    }
     let exe = dir.join(APP_EXE);
     sys::shortcut("Programs", LNK_APP, &exe, &exe, dir, "UTWO UVR Studio");
     sys::shortcut("Programs", LNK_ENGINE, &dir.join("setup.bat"), &exe, dir, "Set up or repair the UVR Studio AI engine");
     if o.desktop {
         sys::shortcut("Desktop", LNK_APP, &exe, &exe, dir, "UTWO UVR Studio");
     }
-    ui::ok(&t.shortcuts_ok.replace("{desktop}", if o.desktop { " · Desktop" } else { "" }));
+    if !o.is_update {
+        ui::ok(&t.shortcuts_ok.replace("{desktop}", if o.desktop { " · Desktop" } else { "" }));
+    }
 
     // 4. uninstaller entry
-    ui::step(4, STEPS, t.s_register);
+    if !o.is_update {
+        ui::step(4, STEPS, t.s_register);
+    }
     let un = dir.join(UNINSTALLER);
     sys::reg_set_str("DisplayName", "UTWO UVR Studio");
     sys::reg_set_str("DisplayVersion", VERSION);
@@ -345,7 +439,9 @@ fn run_install(t: &T, o: &Opts, gpu: &Gpu) -> io::Result<bool> {
     sys::reg_set_dword("NoModify", 1);
     sys::reg_set_dword("NoRepair", 1);
     sys::reg_set_dword("EstimatedSize", (sys::dir_size(dir) / 1024).min(u32::MAX as u64) as u32);
-    ui::ok(t.register_ok);
+    if !o.is_update {
+        ui::ok(t.register_ok);
+    }
 
     Ok(engine_ready)
 }
@@ -357,8 +453,40 @@ fn same_file(a: &Path, b: &Path) -> bool {
     }
 }
 
-/// Unpack the embedded payload with a progress bar. Returns the file count.
-fn extract(dir: &Path) -> io::Result<usize> {
+fn create_file_with_retry(path: &Path) -> io::Result<fs::File> {
+    let mut last_err = None;
+    for attempt in 0..30 {
+        match fs::File::create(path) {
+            Ok(f) => return Ok(f),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 29 {
+                    thread::sleep(Duration::from_millis(150));
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap())
+}
+
+fn copy_with_retry(src: &Path, dst: &Path) -> io::Result<u64> {
+    let mut last_err = None;
+    for attempt in 0..20 {
+        match fs::copy(src, dst) {
+            Ok(n) => return Ok(n),
+            Err(e) => {
+                last_err = Some(e);
+                if attempt < 19 {
+                    thread::sleep(Duration::from_millis(150));
+                }
+            }
+        }
+    }
+    Err(last_err.unwrap())
+}
+
+/// Unpack the embedded payload with an optional progress bar. Returns the file count.
+fn extract(dir: &Path, show_bar: bool) -> io::Result<usize> {
     let total: u64 = env!("PAYLOAD_TOTAL").parse().unwrap_or(0);
     let mut dec = flate2::read::DeflateDecoder::new(PAYLOAD);
     let (mut done, mut count) = (0u64, 0usize);
@@ -381,14 +509,14 @@ fn extract(dir: &Path) -> io::Result<usize> {
         if let Some(p) = path.parent() {
             fs::create_dir_all(p)?;
         }
-        let mut f = BufWriter::new(fs::File::create(&path)?);
+        let mut f = BufWriter::new(create_file_with_retry(&path)?);
         while left > 0 {
             let k = left.min(buf.len() as u64) as usize;
             dec.read_exact(&mut buf[..k])?;
             f.write_all(&buf[..k])?;
             left -= k as u64;
             done += k as u64;
-            if last.elapsed() > Duration::from_millis(50) {
+            if show_bar && last.elapsed() > Duration::from_millis(50) {
                 ui::bar(done, total);
                 last = Instant::now();
             }
@@ -396,8 +524,10 @@ fn extract(dir: &Path) -> io::Result<usize> {
         f.flush()?;
         count += 1;
     }
-    ui::bar(total, total);
-    ui::bar_end();
+    if show_bar {
+        ui::bar(total, total);
+        ui::bar_end();
+    }
     Ok(count)
 }
 
@@ -471,6 +601,27 @@ fn launch(dir: &Path) {
     let _ = Command::new(dir.join(APP_EXE))
         .current_dir(dir)
         .creation_flags(sys::DETACHED_PROCESS | sys::CREATE_NEW_PROCESS_GROUP)
+        .spawn();
+}
+
+/// Remove a downloaded temp installer after it exits (never deletes the installed uninstaller).
+fn schedule_self_delete(install_dir: &Path) {
+    let Ok(me) = std::env::current_exe() else {
+        return;
+    };
+    let un = install_dir.join(UNINSTALLER);
+    if same_file(&me, &un) {
+        return;
+    }
+    let _ = Command::new("cmd")
+        .raw_arg(format!(
+            "/d /c ping -n 3 127.0.0.1 >nul & del /f /q \"{}\"",
+            me.display()
+        ))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .creation_flags(sys::DETACHED_PROCESS | sys::CREATE_NO_WINDOW)
         .spawn();
 }
 
