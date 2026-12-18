@@ -10,9 +10,13 @@ Leverages already-separated stems when available for higher MIR accuracy:
 - BPM & beat tracking: always analyzes the Instrumental track — using the
   separated Instrumental stem directly when available, or reconstructing the
   full Instrumental mix from all non-vocal instrument stems (Drums + Bass +
-  Guitar + Piano + Other) in 4/6-stem mode (strictly excluding vocals), with
-  multi-band (kick + snare + mel) onsets, autocorrelation parabolic refinement,
-  and octave/compound-alias suppression.
+  Guitar + Piano + Other) in 4/6-stem mode (strictly excluding vocals) — using
+  the UTWO BPM Finder algorithm (https://utwo.site/bpm): full-track 8 kHz mono
+  box-downsampling, 512-pt Hann FFT hop-64 (125 fps) log-compressed spectral
+  flux with ±62-frame adaptive local-mean subtraction, unbiased harmonic-
+  reinforced autocorrelation with log-normal tempo prior, 3:2/2:3 metric
+  disambiguation, parabolic peak interpolation, and fine comb-filter refinement
+  for decimal BPM and Beat 1 grid phase.
 - Time signature (4/4, 3/4, 6/8, 5/4, 7/8): combines beat-synchronous rhythmic
   accent periodicity, harmonic/chord-change periodicity (excess phase-folded
   variance + autocorrelation), and sub-beat duple-vs-triple subdivision energy.
@@ -35,6 +39,17 @@ from scipy.ndimage import median_filter
 ANALYSIS_SR = 22050
 HOP_LENGTH = 512
 MAX_ANALYSIS_SEC = 150.0
+
+# UTWO BPM Finder (https://utwo.site/bpm) parameters
+BPM_SR = 8000
+BPM_N_FFT = 512
+BPM_HOP = 64
+BPM_FPS = BPM_SR / float(BPM_HOP)  # 125.0 fps -> 60 * 125 = 7500.0
+_BPM_RANGES: dict[str, tuple[float, float, float]] = {
+    "slow": (40.0, 110.0, 78.0),
+    "standard": (60.0, 200.0, 120.0),
+    "fast": (90.0, 240.0, 155.0),
+}
 
 # Enharmonic spellings matching standard DAW / music-theory conventions
 MAJOR_KEYS = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
@@ -136,6 +151,97 @@ def _load_mono(path: str, target_sr: int = ANALYSIS_SR, max_sec: float = MAX_ANA
     return np.ascontiguousarray(y, dtype=np.float32)
 
 
+def _downsample_box(samples: np.ndarray, src_sr: int, target_sr: int = BPM_SR) -> np.ndarray:
+    """Box-average downsample matching https://utwo.site/bpm (target_sr = 8000 Hz)."""
+    if samples.size == 0:
+        return np.zeros(0, dtype=np.float32)
+    if src_sr <= target_sr:
+        return np.ascontiguousarray(samples, dtype=np.float32)
+    ratio = src_sr / float(target_sr)
+    out_len = int(math.floor(len(samples) / ratio))
+    if out_len <= 0:
+        return np.zeros(0, dtype=np.float32)
+    idx = np.arange(out_len, dtype=np.float64)
+    starts = np.floor(idx * ratio).astype(np.int64)
+    ends = np.minimum(len(samples), np.floor((idx + 1.0) * ratio).astype(np.int64))
+    counts = np.maximum(1, ends - starts)
+    cs = np.empty(len(samples) + 1, dtype=np.float64)
+    cs[0] = 0.0
+    np.cumsum(samples, dtype=np.float64, out=cs[1:])
+    out = (cs[ends] - cs[starts]) / counts
+    return np.ascontiguousarray(out, dtype=np.float32)
+
+
+def _load_mono_8k(path: str) -> np.ndarray:
+    """
+    Load the full audio track from t=0 as mono downsampled to 8 kHz via exact
+    box-averaging (matching https://utwo.site/bpm). Streams in chunks to keep
+    memory low on long tracks, with portable ffmpeg fallback for M4A/AAC.
+    """
+    p = Path(path)
+    if not p.exists():
+        raise FileNotFoundError(f"Audio file not found: {path}")
+
+    try:
+        with sf.SoundFile(str(p)) as f:
+            sr = int(f.samplerate)
+            total_frames = int(f.frames)
+            if total_frames <= 0:
+                return np.zeros(0, dtype=np.float32)
+            if sr <= BPM_SR:
+                data = f.read(dtype="float32", always_2d=True)
+                return np.ascontiguousarray(np.mean(data, axis=1, dtype=np.float32), dtype=np.float32)
+
+            ratio = sr / float(BPM_SR)
+            out_len = int(math.floor(total_frames / ratio))
+            if out_len <= 0:
+                return np.zeros(0, dtype=np.float32)
+
+            out = np.empty(out_len, dtype=np.float32)
+            out_chunk = 200_000  # 25s of 8 kHz output per block
+            for o0 in range(0, out_len, out_chunk):
+                o1 = min(out_len, o0 + out_chunk)
+                idx = np.arange(o0, o1, dtype=np.float64)
+                starts = np.floor(idx * ratio).astype(np.int64)
+                ends = np.minimum(total_frames, np.floor((idx + 1.0) * ratio).astype(np.int64))
+                s0 = int(starts[0])
+                s1 = int(ends[-1])
+                f.seek(s0)
+                block = f.read(max(1, s1 - s0), dtype="float32", always_2d=True)
+                if block.size == 0:
+                    out[o0:o1] = 0.0
+                    continue
+                mono = np.mean(block, axis=1, dtype=np.float32)
+                rel_s = np.clip(starts - s0, 0, len(mono))
+                rel_e = np.clip(ends - s0, 0, len(mono))
+                counts = np.maximum(1, rel_e - rel_s)
+                cs = np.empty(len(mono) + 1, dtype=np.float64)
+                cs[0] = 0.0
+                np.cumsum(mono, dtype=np.float64, out=cs[1:])
+                out[o0:o1] = ((cs[rel_e] - cs[rel_s]) / counts).astype(np.float32)
+            return out
+    except Exception:
+        ffmpeg_bin = os.environ.get("FFMPEG_BINARY") or "ffmpeg"
+        decode_sr = 44100
+        cmd = [
+            ffmpeg_bin,
+            "-v",
+            "error",
+            "-i",
+            str(p),
+            "-ac",
+            "1",
+            "-ar",
+            str(decode_sr),
+            "-f",
+            "f32le",
+            "pipe:1",
+        ]
+        proc = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=True)
+        y = np.frombuffer(proc.stdout, dtype=np.float32).copy()
+        return _downsample_box(y, decode_sr, BPM_SR)
+
+
 def _align_and_mix(tracks: list[tuple[np.ndarray, float]]) -> np.ndarray:
     """Weighted mix of mono arrays trimmed to common length."""
     if not tracks:
@@ -147,6 +253,19 @@ def _align_and_mix(tracks: list[tuple[np.ndarray, float]]) -> np.ndarray:
     peak = float(np.max(np.abs(out))) if out.size else 0.0
     if peak > 1e-6:
         out = out / peak
+    return out
+
+
+def _align_and_sum(tracks: list[np.ndarray]) -> np.ndarray:
+    """Unnormalized 1:1 sum of mono arrays trimmed to common length (preserves original level)."""
+    if not tracks:
+        return np.zeros(0, dtype=np.float32)
+    n = min(len(y) for y in tracks)
+    if n <= 0:
+        return np.zeros(0, dtype=np.float32)
+    out = np.zeros(n, dtype=np.float32)
+    for y in tracks:
+        out += y[:n]
     return out
 
 
@@ -424,157 +543,185 @@ def _detect_key(
     )
 
 
-def _refine_tempo_autocorr(
+def _compute_onset_envelope_8k(y_8k: np.ndarray) -> np.ndarray:
+    """
+    Compute the Spectral Flux onset strength envelope at 8 kHz matching https://utwo.site/bpm:
+    512-pt symmetric Hann FFT, hop 64 (125 fps), log1p(100 * |X[1..255]|) half-wave-rectified
+    frame difference, ±62-frame (1.0s) adaptive local-mean subtraction, and max normalization.
+    """
+    y = np.ascontiguousarray(y_8k, dtype=np.float32)
+    n_frames = max(0, (len(y) - BPM_N_FFT) // BPM_HOP + 1)
+    if n_frames < 8:
+        return np.zeros(0, dtype=np.float32)
+
+    win = 0.5 * (1.0 - np.cos(2.0 * np.pi * np.arange(BPM_N_FFT, dtype=np.float64) / (BPM_N_FFT - 1)))
+    frames_view = np.lib.stride_tricks.sliding_window_view(y, BPM_N_FFT)[::BPM_HOP]
+
+    flux = np.zeros(n_frames, dtype=np.float32)
+    prev_log_mag = np.zeros(BPM_N_FFT // 2 - 1, dtype=np.float64)
+    chunk_size = 8192
+
+    for start in range(0, n_frames, chunk_size):
+        end = min(n_frames, start + chunk_size)
+        blk = frames_view[start:end].astype(np.float64) * win[None, :]
+        spec = np.fft.rfft(blk, axis=1)[:, 1 : BPM_N_FFT // 2]
+        log_mag = np.log1p(100.0 * np.abs(spec))
+
+        diff = np.empty_like(log_mag)
+        diff[0] = log_mag[0] - prev_log_mag
+        if len(log_mag) > 1:
+            diff[1:] = log_mag[1:] - log_mag[:-1]
+        prev_log_mag = log_mag[-1]
+
+        chunk_flux = np.sum(np.maximum(0.0, diff), axis=1).astype(np.float32)
+        if start == 0:
+            chunk_flux[0] = 0.0
+        flux[start:end] = chunk_flux
+
+    # Adaptive local-mean subtraction (±62 frames = 125-frame window = 1.0s)
+    prefix = np.empty(n_frames + 1, dtype=np.float64)
+    prefix[0] = 0.0
+    np.cumsum(flux, dtype=np.float64, out=prefix[1:])
+    idx = np.arange(n_frames, dtype=np.int64)
+    lo = np.maximum(0, idx - 62)
+    hi = np.minimum(n_frames, idx + 63)
+    local_mean = (prefix[hi] - prefix[lo]) / (hi - lo)
+
+    onset = np.maximum(0.0, flux.astype(np.float64) - local_mean).astype(np.float32)
+    max_val = max(1e-9, float(np.max(onset)))
+    return (onset / max_val).astype(np.float32)
+
+
+def _detect_bpm_utwo(
+    onset: np.ndarray,
+    range_mode: str = "standard",
+) -> tuple[float, float, float]:
+    """
+    Estimate (bpm, confidence_0_to_1, first_beat_sec) using the exact algorithm
+    from https://utwo.site/bpm:
+    - Unbiased normalized autocorrelation on 125 fps Spectral Flux onset envelope
+    - Harmonic reinforcement: ac[lag] + 0.5*ac[2*lag] + 0.25*ac[3*lag]
+    - Log-normal musical tempo prior (center=120 BPM for standard 60-200 BPM)
+    - Local peak picking + 3:2/2:3 metric disambiguation for 80-115 BPM
+    - Parabolic peak interpolation
+    - 121-step fine Comb Filter refinement over first 2500 frames (20s)
+    """
+    min_bpm, max_bpm, prior_center = _BPM_RANGES.get(range_mode, _BPM_RANGES["standard"])
+    bpm_num = 60.0 * BPM_FPS  # 7500.0
+    min_lag = max(25, int(math.floor(bpm_num / max_bpm)))
+    max_lag = min(220, int(math.ceil(bpm_num / min_bpm)))
+    n = len(onset)
+    max_ac_lag = min(n - 1, 3 * max_lag + 4)
+
+    if n < 2 * min_lag + 8 or float(np.max(onset)) <= 1e-9:
+        return 120.0, 0.0, 0.0
+
+    e = onset.astype(np.float64)
+    energy = max(1e-9, float(np.dot(e, e)))
+
+    # Unbiased normalized autocorrelation via FFT (exact match to direct inner product)
+    fft_len = 1 << (2 * n - 1).bit_length()
+    F = np.fft.rfft(e, n=fft_len)
+    ac_raw = np.fft.irfft(F * np.conj(F), n=fft_len)[: max_ac_lag + 1]
+    overlaps = np.maximum(1.0, n - np.arange(max_ac_lag + 1, dtype=np.float64))
+    ac = (ac_raw / energy) * (n / overlaps)
+
+    raw = np.zeros(max_lag + 2, dtype=np.float64)
+    scored = np.zeros(max_lag + 2, dtype=np.float64)
+    for lag in range(min_lag, max_lag + 1):
+        val = float(ac[lag])
+        if 2 * lag <= max_ac_lag:
+            val += 0.5 * float(ac[2 * lag])
+        if 3 * lag <= max_ac_lag:
+            val += 0.25 * float(ac[3 * lag])
+        lr = math.log2((bpm_num / lag) / prior_center)
+        prior = math.exp(-0.5 * lr * lr * 1.15)
+        raw[lag] = val
+        scored[lag] = val * prior
+
+    peaks: list[tuple[int, float, float]] = []
+    for lag in range(min_lag + 1, max_lag):
+        if scored[lag] >= scored[lag - 1] and scored[lag] >= scored[lag + 1] and scored[lag] > 0.0:
+            peaks.append((lag, float(scored[lag]), float(raw[lag])))
+    peaks.sort(key=lambda item: item[1], reverse=True)
+
+    best = peaks[0] if peaks else (63, 0.001, 0.001)
+    best_bpm_coarse = bpm_num / best[0]
+    if 80.0 <= best_bpm_coarse <= 115.0:
+        # JS Math.round(2 * lag / 3)
+        target_lag = int(math.floor(2.0 * best[0] / 3.0 + 0.5))
+        cand = next((pk for pk in peaks if abs(pk[0] - target_lag) <= 2), None)
+        if cand is not None and cand[1] >= 0.88 * best[1] and cand[2] >= 0.94 * best[2]:
+            best = cand
+
+    p = float(best[0])
+    if min_lag < best[0] < max_lag:
+        y0, y1, y2 = float(scored[best[0] - 1]), float(scored[best[0]]), float(scored[best[0] + 1])
+        denom = y0 - 2.0 * y1 + y2
+        if abs(denom) > 1e-12:
+            delta = max(-0.5, min(0.5, 0.5 * (y0 - y2) / denom))
+            p = best[0] + delta
+
+    # Fine comb-filter scan across [p - 1.5, p + 1.5] (121 steps) and 32 phases
+    comb_len = min(n, 2500)
+    best_comb = -1.0
+    best_period = p
+    best_phase = 0.0
+
+    for t in range(121):
+        r = p - 1.5 + (3.0 * t) / 120.0
+        if r < 20.0:
+            continue
+        step = max(0.5, r / 32.0)
+        n_phases = int(math.ceil(r / step))
+        phases = np.arange(n_phases, dtype=np.float64) * step
+        phases = phases[phases < r]
+        if phases.size == 0:
+            continue
+        max_k = int(math.ceil(comb_len / r)) + 1
+        ks = np.arange(max_k, dtype=np.float64)
+        pos = phases[:, None] + ks[None, :] * r
+        idx = np.floor(pos + 0.5).astype(np.int64)  # JS Math.round
+        valid = (pos < comb_len) & (idx >= 0) & (idx < comb_len)
+        safe_idx = np.where(valid, idx, 0)
+        vals = np.where(valid, e[safe_idx], 0.0)
+        counts = np.sum(valid, axis=1)
+        avgs = np.where(counts > 0, np.sum(vals, axis=1) / np.maximum(1, counts), 0.0)
+        j = int(np.argmax(avgs))
+        if float(avgs[j]) > best_comb:
+            best_comb = float(avgs[j])
+            best_period = r
+            best_phase = float(phases[j])
+
+    # JS Math.round(7500 / bestPeriod * 100) / 100
+    bpm = math.floor((bpm_num / best_period) * 100.0 + 0.5) / 100.0
+    first_beat_sec = max(0.0, best_phase / BPM_FPS + (BPM_N_FFT / 2.0) / BPM_SR)
+
+    mean_scored = float(np.mean(scored[min_lag : max_lag + 1])) if max_lag >= min_lag else 0.001
+    conf_pct = max(18.0, min(100.0, (best[1] / max(1e-6, mean_scored) - 1.1) * 32.0))
+    confidence = round(math.floor(conf_pct + 0.5) / 100.0, 3)
+    return float(bpm), confidence, round(first_beat_sec, 4)
+
+
+def _track_beats_for_meter(
     oenv: np.ndarray,
-    o_pulse: np.ndarray | None = None,
+    bpm: float,
     sr: int = ANALYSIS_SR,
     hop_length: int = HOP_LENGTH,
-    min_bpm: float = 58.0,
-    max_bpm: float = 195.0,
-) -> tuple[float, float]:
-    """Estimate BPM via onset autocorrelation with musical log-normal prior and parabolic refinement."""
-    n = len(oenv)
-    if n < 32:
-        return 120.0, 0.0
-
-    fps = sr / float(hop_length)
-
-    def _norm_ac(sig: np.ndarray) -> np.ndarray:
-        x = sig - float(np.mean(sig))
-        fft_len = 1 << (2 * n - 1).bit_length()
-        F = np.fft.rfft(x, n=fft_len)
-        ac = np.fft.irfft(F * np.conj(F), n=fft_len)[:n]
-        ac = ac / np.arange(n, 0, -1, dtype=np.float64)
-        return ac / ac[0] if ac[0] > 1e-12 else np.zeros(n, dtype=np.float64)
-
-    ac_main = _norm_ac(oenv)
-    if o_pulse is not None and len(o_pulse) == n:
-        ac_pulse = _norm_ac(o_pulse)
-        ac = 0.55 * ac_main + 0.45 * ac_pulse
-    else:
-        ac = ac_main
-
-    min_lag = max(2, int(math.floor(60.0 * fps / max_bpm)))
-    max_lag = min(n // 2, int(math.ceil(60.0 * fps / min_bpm)))
-    if max_lag <= min_lag + 2:
-        return 120.0, 0.0
-
-    lags = np.arange(min_lag, max_lag + 1, dtype=np.float64)
-    bpms = 60.0 * fps / lags
-
-    # Wide, gentle musical tempo prior centered at 114 BPM (lets 64–175 BPM win naturally)
-    prior = np.exp(-0.5 * ((np.log2(bpms / 114.0)) / 0.62) ** 2)
-
-    scores = np.zeros_like(lags)
-    for idx, lag_f in enumerate(lags):
-        L = int(lag_f)
-        val = max(0.0, float(ac[L]))
-        if 2 * L < n:
-            val += 0.55 * max(0.0, float(ac[2 * L]))
-        if 3 * L < n:
-            val += 0.25 * max(0.0, float(ac[3 * L]))
-        if 4 * L < n:
-            val += 0.15 * max(0.0, float(ac[4 * L]))
-        scores[idx] = val * prior[idx]
-
-    best_idx = int(np.argmax(scores))
-    best_lag = int(lags[best_idx])
-
-    # Guard against 3:2 compound-meter alias (e.g., 6/8 at 72 BPM dotted-quarter triggering 108 BPM = 1.5x):
-    # If lag 1.5 * best_lag has clearly stronger kick/snare autocorrelation than best_lag, prefer the true dotted-quarter lag!
-    lag_15 = int(round(best_lag * 1.5))
-    if lag_15 <= max_lag and o_pulse is not None and len(o_pulse) == n:
-        ac_p = _norm_ac(o_pulse)
-        if ac_p[lag_15] > max(0.18, ac_p[best_lag] * 1.35):
-            best_lag = lag_15
-
-    # Parabolic interpolation around ac[best_lag] for sub-frame BPM precision
-    refined_lag = float(best_lag)
-    if 1 <= best_lag < len(ac) - 1:
-        y0, y1, y2 = float(ac[best_lag - 1]), float(ac[best_lag]), float(ac[best_lag + 1])
-        d = y0 - 2.0 * y1 + y2
-        if abs(d) > 1e-12 and y1 >= y0 and y1 >= y2:
-            delta = 0.5 * (y0 - y2) / d
-            refined_lag += max(-0.5, min(0.5, delta))
-
-    bpm = 60.0 * fps / refined_lag
-    raw_strength = max(0.0, min(1.0, float(ac[best_lag]) / 0.45))
-    return bpm, raw_strength
-
-
-def _detect_bpm_and_beats(
-    oenv: np.ndarray,
-    o_low: np.ndarray,
-    o_mid: np.ndarray,
-    sr: int = ANALYSIS_SR,
-    hop_length: int = HOP_LENGTH,
-) -> tuple[float, float, np.ndarray]:
-    """Return (bpm, confidence, beat_frames)."""
-    o_pulse = 0.60 * o_low + 0.40 * o_mid
-    ac_bpm, ac_conf = _refine_tempo_autocorr(oenv, o_pulse=o_pulse, sr=sr, hop_length=hop_length)
-
+) -> np.ndarray:
+    """Track beat frame positions locked to the detected BPM for time-signature analysis."""
     try:
-        tempo_arr, beat_frames = librosa.beat.beat_track(
+        _, beat_frames = librosa.beat.beat_track(
             onset_envelope=oenv,
             sr=sr,
             hop_length=hop_length,
-            start_bpm=ac_bpm,
-            tightness=115.0,
+            start_bpm=max(40.0, min(240.0, float(bpm))),
+            tightness=140.0,
             trim=False,
         )
-        bt_bpm = float(np.atleast_1d(tempo_arr)[0])
+        return np.asarray(beat_frames, dtype=int)
     except Exception:
-        bt_bpm = ac_bpm
-        beat_frames = np.array([], dtype=int)
-
-    # Refine with robust median inter-beat interval (IBI) when beats are stable
-    ibi_bpm = ac_bpm
-    ibi_stability = 0.0
-    if len(beat_frames) >= 8:
-        beat_times = librosa.frames_to_time(beat_frames, sr=sr, hop_length=hop_length)
-        ibis = np.diff(beat_times)
-        med = float(np.median(ibis))
-        if med > 0.15:
-            inliers = ibis[np.abs(ibis - med) <= 0.15 * med]
-            if len(inliers) >= max(6, int(0.55 * len(ibis))):
-                ibi_bpm = 60.0 / float(np.mean(inliers))
-                cv = float(np.std(inliers)) / (float(np.mean(inliers)) + 1e-9)
-                ibi_stability = max(0.0, min(1.0, 1.0 - cv / 0.12))
-
-    # Reconcile autocorrelation BPM and beat-tracked IBI BPM
-    ratio = ibi_bpm / (ac_bpm + 1e-9)
-    if 0.94 <= ratio <= 1.06:
-        bpm = 0.65 * ac_bpm + 0.35 * ibi_bpm
-    elif abs(ratio - 2.0) < 0.08 or abs(ratio - 0.5) < 0.05:
-        def _pocket_dist(b: float) -> float:
-            if 70.0 <= b <= 165.0:
-                return 0.0
-            return abs(math.log2(b / 114.0))
-
-        bpm = ac_bpm if _pocket_dist(ac_bpm) <= _pocket_dist(ibi_bpm) else ibi_bpm
-        try:
-            _, beat_frames = librosa.beat.beat_track(
-                onset_envelope=oenv,
-                sr=sr,
-                hop_length=hop_length,
-                start_bpm=bpm,
-                tightness=140.0,
-                trim=False,
-            )
-        except Exception:
-            pass
-    else:
-        bpm = ac_bpm if ac_conf >= 0.40 else (0.5 * bt_bpm + 0.5 * ibi_bpm)
-
-    # Snap to clean integer if within ±0.22 BPM of an integer (standard DAW/metronome grid)
-    nearest_int = round(bpm)
-    if abs(bpm - nearest_int) <= 0.22:
-        bpm = float(nearest_int)
-    else:
-        bpm = round(bpm, 1)
-
-    confidence = round(max(0.0, min(1.0, 0.55 * ac_conf + 0.45 * ibi_stability)), 3)
-    return float(bpm), confidence, np.asarray(beat_frames, dtype=int)
+        return np.array([], dtype=int)
 
 
 def _excess_phase_variance(seq: np.ndarray, period: int) -> float:
@@ -899,6 +1046,7 @@ def analyze_stems(
                 stem_map_lower[lower] = (name, path)
 
     loaded: dict[str, np.ndarray] = {}
+    loaded_8k: dict[str, np.ndarray] = {}
 
     def _get(name: str) -> np.ndarray | None:
         key = name.strip().lower()
@@ -914,6 +1062,20 @@ def analyze_stems(
         except Exception:
             return None
 
+    def _get_8k(name: str) -> np.ndarray | None:
+        key = name.strip().lower()
+        if key in loaded_8k:
+            return loaded_8k[key]
+        entry = stem_map_lower.get(key)
+        if not entry:
+            return None
+        try:
+            y = _load_mono_8k(entry[1])
+            loaded_8k[key] = y
+            return y
+        except Exception:
+            return None
+
     used_stems: list[str] = []
 
     def _record_used(label: str) -> None:
@@ -922,11 +1084,13 @@ def analyze_stems(
 
     # Locate explicit Instrumental stem (case-insensitive + common aliases)
     y_inst: np.ndarray | None = None
+    inst_orig_name: str | None = None
     for orig_name, lower_name, _ in stem_entries:
         if _is_instrumental_stem(lower_name):
             cand = _get(orig_name)
             if cand is not None and _rms(cand) > 1e-4:
                 y_inst = cand
+                inst_orig_name = orig_name
                 break
 
     y_bass = _get("Bass")
@@ -952,28 +1116,36 @@ def analyze_stems(
 
     # 2. Build INSTRUMENTAL track for BPM & Beat/Meter tracking
     # Priority 1: Direct Instrumental stem (2-stem / 3-stem chain)
-    # Priority 2: Full reconstructed Instrumental (1:1 mix of all non-vocal stems in 4/6-stem mode)
+    # Priority 2: Full reconstructed Instrumental (1:1 sum of all non-vocal stems in 4/6-stem mode)
     # Priority 3: Original source fallback (only if no instrumental/non-vocal stems exist)
     y_rhythm: np.ndarray | None = None
+    y_rhythm_8k: np.ndarray | None = None
     bpm_source = "Original"
     bpm_stems: list[str] = []
 
-    if y_inst is not None:
+    if y_inst is not None and inst_orig_name is not None:
         y_rhythm = y_inst
+        y_rhythm_8k = _get_8k(inst_orig_name)
         bpm_source = "Instrumental"
         bpm_stems = ["Instrumental"]
         _record_used("Instrumental")
     else:
         inst_parts: list[tuple[str, np.ndarray]] = []
+        inst_parts_8k: list[np.ndarray] = []
         for orig_name, lower_name, _ in stem_entries:
             if _is_vocal_stem(lower_name):
                 continue
             y = _get(orig_name)
             if y is not None and _rms(y) > 1e-4:
                 inst_parts.append((orig_name, y))
+                y8 = _get_8k(orig_name)
+                if y8 is not None and y8.size > 0:
+                    inst_parts_8k.append(y8)
 
         if inst_parts:
             y_rhythm = _align_and_mix([(y, 1.0) for _, y in inst_parts])
+            if inst_parts_8k:
+                y_rhythm_8k = _align_and_sum(inst_parts_8k)
             bpm_source = "Instrumental"
             bpm_stems = [name for name, _ in inst_parts]
             for name in bpm_stems:
@@ -993,12 +1165,16 @@ def analyze_stems(
             suppress_percussion = True
         if y_rhythm is None:
             y_rhythm = y_src
+            y_rhythm_8k = _load_mono_8k(src_path)
             bpm_source = "Original"
             bpm_stems = ["Original"]
         if not used_stems:
             _record_used("Original")
 
-    # 4. Run Key, BPM, and Time Signature analysis
+    if y_rhythm_8k is None or y_rhythm_8k.size == 0:
+        y_rhythm_8k = _downsample_box(y_rhythm, ANALYSIS_SR, BPM_SR)
+
+    # 4. Run Key, BPM (UTWO BPM Finder method), and Time Signature analysis
     key_info, chroma_norm = _detect_key(
         y_harm=y_harm,
         y_bass=y_bass,
@@ -1006,11 +1182,13 @@ def analyze_stems(
         hop_length=HOP_LENGTH,
         suppress_percussion=suppress_percussion,
     )
+    onset_8k = _compute_onset_envelope_8k(y_rhythm_8k)
+    bpm, bpm_conf, first_beat_sec = _detect_bpm_utwo(onset_8k, range_mode="standard")
+
     oenv, o_low, o_mid, _ = _band_onset_envelopes(y_rhythm, sr=ANALYSIS_SR, hop_length=HOP_LENGTH)
-    bpm, bpm_conf, beat_frames = _detect_bpm_and_beats(
+    beat_frames = _track_beats_for_meter(
         oenv=oenv,
-        o_low=o_low,
-        o_mid=o_mid,
+        bpm=bpm,
         sr=ANALYSIS_SR,
         hop_length=HOP_LENGTH,
     )
@@ -1043,6 +1221,7 @@ def analyze_stems(
         "half_bpm": round(bpm / 2.0, 1),
         "double_bpm": round(bpm * 2.0, 1),
         "bpm_confidence": bpm_conf,
+        "first_beat_sec": first_beat_sec,
         "bpm_source": bpm_source,
         "bpm_stems": bpm_stems,
         "time_signature": meter_info["time_signature"],
