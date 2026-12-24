@@ -1,6 +1,6 @@
 [package]
 name = "utwo-uvr-setup"
-version = "0.1.14"
+version = "0.1.15"
 description = "UTWO UVR Studio installer (rustup-style console setup)"
 authors = ["UTWO"]
 edition = "2021"

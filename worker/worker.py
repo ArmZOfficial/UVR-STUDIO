@@ -202,11 +202,33 @@ CUSTOM_MODELS: dict[str, dict[str, Any]] = {
 }
 
 
+def _shim_old_torch() -> None:
+    """Intel Macs stop at torch 2.2, which lacks two newer torch APIs audio-separator uses."""
+    import torch
+
+    if not hasattr(torch.compiler, "is_compiling"):
+        torch.compiler.is_compiling = lambda: False  # the worker never uses torch.compile
+    try:
+        import torch.nn.attention  # noqa: F401
+    except ModuleNotFoundError:
+        import contextlib
+        import types
+
+        shim = types.ModuleType("torch.nn.attention")
+        shim.SDPBackend = types.SimpleNamespace(
+            FLASH_ATTENTION=0, EFFICIENT_ATTENTION=1, MATH=2, CUDNN_ATTENTION=3
+        )
+        # The backend choice only affects CUDA, which Intel Macs do not have.
+        shim.sdpa_kernel = lambda _backends: contextlib.nullcontext()
+        sys.modules["torch.nn.attention"] = shim
+
+
 def _patch_audio_separator() -> None:
     """Runtime compatibility patches for upstream audio-separator edge cases on Windows."""
     import soundfile as sf
     from audio_separator.separator.common_separator import CommonSeparator
 
+    _shim_old_torch()
     if getattr(CommonSeparator, "_utwo_patched", False):
         return
 
