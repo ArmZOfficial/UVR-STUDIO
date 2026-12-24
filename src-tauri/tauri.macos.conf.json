@@ -11,6 +11,7 @@
       "../worker/worker.py": "worker/worker.py",
       "../worker/music_analysis.py": "worker/music_analysis.py",
       "../worker/pyproject-macos.toml": "worker/pyproject-macos.toml",
+      "../worker/wheels/": "worker/wheels/",
       "../setup-macos.sh": "setup-macos.sh",
       "../macos-tools/uv": "tools/uv"
     },

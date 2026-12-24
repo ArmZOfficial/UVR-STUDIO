@@ -9,6 +9,7 @@ src-tauri/gen/schemas/
 # Python worker environment (installed by setup.bat)
 worker/.venv/
 worker/bin/
+worker/wheels/
 worker/pyproject-cuda.toml
 __pycache__/
 *.pyc

@@ -83,6 +83,13 @@ fn sync_macos_bundle_resources(resources_dir: &Path, data_dir: &Path) {
         src_worker.join("pyproject-macos.toml"),
         dst_worker.join("pyproject.toml"),
     );
+    let dst_wheels = dst_worker.join("wheels");
+    let _ = std::fs::create_dir_all(&dst_wheels);
+    if let Ok(entries) = std::fs::read_dir(src_worker.join("wheels")) {
+        for entry in entries.flatten() {
+            copy_if_changed(entry.path(), dst_wheels.join(entry.file_name()));
+        }
+    }
     copy_if_changed(
         resources_dir.join("setup-macos.sh"),
         data_dir.join("setup-macos.sh"),

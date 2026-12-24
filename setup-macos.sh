@@ -59,6 +59,13 @@ export UV_NATIVE_TLS=true
 
 rm -f "${WORKER_DIR}/uv.lock"
 
+# The app ships this wheel; a source checkout builds it once (needs Xcode Command Line Tools).
+if ! ls "${WORKER_DIR}"/wheels/diffq-*.whl >/dev/null 2>&1; then
+  echo "[*] Building diffq wheel..."
+  "${UV_BIN}" run --no-project --python 3.11 --managed-python --with pip \
+    python -m pip wheel --no-deps diffq==0.2.4 -w "${WORKER_DIR}/wheels"
+fi
+
 echo "[*] Syncing Python 3.11 + PyTorch + audio-separator..."
 "${UV_BIN}" sync --directory "${WORKER_DIR}" --python 3.11 --managed-python
 

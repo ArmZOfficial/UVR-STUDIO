@@ -73,16 +73,18 @@ jobs:
 
   build-macos:
     name: Build macOS (${{ matrix.arch_label }})
-    runs-on: macos-15
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - target: aarch64-apple-darwin
             arch_label: arm64
+            runner: macos-15
             uv_triple: aarch64-apple-darwin
           - target: x86_64-apple-darwin
             arch_label: x64
+            runner: macos-15-intel
             uv_triple: x86_64-apple-darwin
 
     steps:
@@ -146,14 +148,11 @@ jobs:
           chmod +x macos-tools/uv
           file macos-tools/uv
 
-      - name: Verify macOS Python dependency resolution (arm64 + x64)
-        if: matrix.arch_label == 'arm64'
+      - name: Build diffq wheel (PyPI has no macOS wheel)
         run: |
-          rm -rf /tmp/uv-verify
-          mkdir -p /tmp/uv-verify
-          cp worker/pyproject-macos.toml /tmp/uv-verify/pyproject.toml
-          ./macos-tools/uv lock --directory /tmp/uv-verify --python 3.11
-          head -n 30 /tmp/uv-verify/uv.lock
+          ./macos-tools/uv run --no-project --python 3.11 --managed-python --with pip \
+            python -m pip wheel --no-deps diffq==0.2.4 -w worker/wheels
+          ls -lh worker/wheels
 
       - name: Build Tauri macOS .app (${{ matrix.target }})
         run: |
@@ -161,6 +160,14 @@ jobs:
           echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "Building UTWO UVR Studio v${VERSION} for ${{ matrix.target }}..."
           tauri build --bundles app --target ${{ matrix.target }} --config src-tauri/tauri.macos.conf.json
+
+      - name: Install the AI engine from the built app (same path as a user's first launch)
+        run: |
+          SMOKE="${RUNNER_TEMP}/smoke"
+          cp -R "src-tauri/target/${{ matrix.target }}/release/bundle/macos/UTWO UVR Studio.app/Contents/Resources" "$SMOKE"
+          bash "$SMOKE/setup-macos.sh"
+          cd "$SMOKE/worker"
+          .venv/bin/python -c "import librosa, onnxruntime, torchaudio, music_analysis; from audio_separator.separator import Separator; from audio_separator.separator.architectures import demucs_separator, mdx_separator, mdxc_separator, vr_separator; print('AI engine OK')"
 
       - name: Prepare, ad-hoc sign, and package DMG
         run: |

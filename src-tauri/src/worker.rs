@@ -498,9 +498,7 @@ impl WorkerManager {
         if !status.success() {
             let _ = app.emit("setup-status", json!({ "active": false }));
             let last_lines: Vec<String> = tail.lock().await.iter().cloned().collect();
-            let detail = last_lines
-                .last()
-                .cloned()
+            let detail = setup_error_detail(&last_lines)
                 .unwrap_or_else(|| format!("exit {:?}", status.code()));
             return Err(format!(
                 "Automatic AI engine setup failed ({detail}). Check your internet connection or run setup-macos.sh."
@@ -538,6 +536,24 @@ impl WorkerManager {
         }
         *self.stdin.lock().await = None;
     }
+}
+
+/// uv prints the real error first and generic `hint:` lines last; report the error.
+#[cfg(any(not(target_os = "windows"), test))]
+fn setup_error_detail(lines: &[String]) -> Option<String> {
+    let start = lines
+        .iter()
+        .position(|l| l.starts_with("error:") || l.starts_with('×'))
+        .unwrap_or(lines.len().saturating_sub(3));
+    let detail: Vec<&str> = lines[start..]
+        .iter()
+        .map(String::as_str)
+        .filter(|l| !l.starts_with("hint:"))
+        .collect();
+    if detail.is_empty() {
+        return lines.last().cloned();
+    }
+    Some(detail.join(" ").chars().take(300).collect())
 }
 
 /// One-line summary of a worker crash for the UI; the full stderr tail goes to worker-crash.log.
@@ -882,7 +898,15 @@ async fn find_or_install_uv(app: &AppHandle, project_root: &Path) -> Result<Path
 
 #[cfg(test)]
 mod tests {
-    use super::crash_detail;
+    use super::{crash_detail, setup_error_detail};
+
+    #[test]
+    fn setup_error_detail_skips_hints() {
+        let lines = ["Resolved 78 packages", "error: Failed to build `diffq==0.2.4`", "hint: Build failures usually"]
+            .map(String::from);
+        assert_eq!(setup_error_detail(&lines).as_deref(), Some("error: Failed to build `diffq==0.2.4`"));
+        assert_eq!(setup_error_detail(&[]), None);
+    }
 
     #[test]
     fn crash_detail_names_code_and_fatal_line() {
