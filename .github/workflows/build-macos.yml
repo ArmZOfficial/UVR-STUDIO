@@ -81,10 +81,13 @@ jobs:
           - target: aarch64-apple-darwin
             arch_label: arm64
             runner: macos-15
+            # Oldest macOS the AI engine wheels support (torch/onnxruntime on arm64, onnx on Intel).
+            min_macos: "14.0"
             uv_triple: aarch64-apple-darwin
           - target: x86_64-apple-darwin
             arch_label: x64
             runner: macos-15-intel
+            min_macos: "13.0"
             uv_triple: x86_64-apple-darwin
 
     steps:
@@ -164,7 +167,10 @@ jobs:
           VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
           echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
           echo "Building UTWO UVR Studio v${VERSION} for ${{ matrix.target }}..."
-          tauri build --bundles app --target ${{ matrix.target }} --config src-tauri/tauri.macos.conf.json
+          tauri build --bundles app --target ${{ matrix.target }} --config src-tauri/tauri.macos.conf.json \
+            --config '{"bundle":{"macOS":{"minimumSystemVersion":"${{ matrix.min_macos }}"}}}'
+          PLIST="src-tauri/target/${{ matrix.target }}/release/bundle/macos/UTWO UVR Studio.app/Contents/Info.plist"
+          test "$(plutil -extract LSMinimumSystemVersion raw "$PLIST")" = "${{ matrix.min_macos }}"
 
       - name: Install the AI engine from the built app (same path as a user's first launch)
         shell: bash
@@ -198,6 +204,8 @@ jobs:
           cat > "$STAGE/README-macOS.txt" <<'EOF'
           UTWO UVR Studio for macOS
           =========================
+
+          Requires macOS ${{ matrix.min_macos }} or later.
 
           1. Drag "UTWO UVR Studio.app" into the Applications folder.
           2. First launch (unsigned open-source build):

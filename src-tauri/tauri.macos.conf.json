@@ -16,7 +16,7 @@
       "../macos-tools/uv": "tools/uv"
     },
     "macOS": {
-      "minimumSystemVersion": "11.0"
+      "minimumSystemVersion": "14.0"
     }
   }
 }
