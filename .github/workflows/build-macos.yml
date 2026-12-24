@@ -80,7 +80,7 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             arch_label: arm64
-            runner: macos-15
+            runner: macos-26
             # Oldest macOS the AI engine wheels support (torch/onnxruntime on arm64, onnx on Intel).
             min_macos: "14.0"
             uv_triple: aarch64-apple-darwin
