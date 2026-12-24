@@ -96,11 +96,14 @@ jobs:
           chmod +x macos-tools/uv
           file macos-tools/uv
 
-      - name: Verify macOS Python dependency resolution (arm64)
+      - name: Verify macOS Python dependency resolution (arm64 + x64)
         if: matrix.arch_label == 'arm64'
         run: |
-          ./macos-tools/uv pip compile worker/pyproject-macos.toml --python-version 3.11 --python-platform aarch64-apple-darwin -o /tmp/macos-arm64-lock.txt
-          head -n 30 /tmp/macos-arm64-lock.txt
+          rm -rf /tmp/uv-verify
+          mkdir -p /tmp/uv-verify
+          cp worker/pyproject-macos.toml /tmp/uv-verify/pyproject.toml
+          ./macos-tools/uv lock --directory /tmp/uv-verify --python 3.11
+          head -n 30 /tmp/uv-verify/uv.lock
 
       - name: Build Tauri macOS .app (${{ matrix.target }})
         run: |
