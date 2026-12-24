@@ -162,12 +162,15 @@ jobs:
           tauri build --bundles app --target ${{ matrix.target }} --config src-tauri/tauri.macos.conf.json
 
       - name: Install the AI engine from the built app (same path as a user's first launch)
+        shell: bash
         run: |
           SMOKE="${RUNNER_TEMP}/smoke"
           cp -R "src-tauri/target/${{ matrix.target }}/release/bundle/macos/UTWO UVR Studio.app/Contents/Resources" "$SMOKE"
-          bash "$SMOKE/setup-macos.sh"
+          report() { echo "::error title=AI engine setup::$(tail -n 40 "$RUNNER_TEMP/smoke.log" | tail -c 3500 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; }
+          trap report ERR
+          bash "$SMOKE/setup-macos.sh" 2>&1 | tee "$RUNNER_TEMP/smoke.log"
           cd "$SMOKE/worker"
-          .venv/bin/python -c "import librosa, onnxruntime, torchaudio, music_analysis; from audio_separator.separator import Separator; from audio_separator.separator.architectures import demucs_separator, mdx_separator, mdxc_separator, vr_separator; print('AI engine OK')"
+          .venv/bin/python -c "import librosa, onnxruntime, torchaudio, music_analysis; from audio_separator.separator import Separator; from audio_separator.separator.architectures import demucs_separator, mdx_separator, mdxc_separator, vr_separator; print('AI engine OK')" 2>&1 | tee -a "$RUNNER_TEMP/smoke.log"
 
       - name: Prepare, ad-hoc sign, and package DMG
         run: |
