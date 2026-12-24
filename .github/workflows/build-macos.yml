@@ -1,0 +1,203 @@
+name: Build macOS
+
+on:
+  release:
+    types: [published]
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "GitHub Release tag to attach macOS DMGs to (blank = version in tauri.conf.json)"
+        required: false
+        default: ""
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ matrix.arch_label }})
+    runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: aarch64-apple-darwin
+            arch_label: arm64
+            uv_triple: aarch64-apple-darwin
+          - target: x86_64-apple-darwin
+            arch_label: x64
+            uv_triple: x86_64-apple-darwin
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (${{ matrix.target }})
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Install Tauri CLI v2
+        run: npm install -g @tauri-apps/cli@2
+
+      - name: Generate macOS app icon (.icns)
+        run: |
+          python3 - <<'PY'
+          import struct, pathlib, shutil, subprocess
+
+          ico_path = pathlib.Path("src-tauri/icons/icon.ico")
+          base_png = pathlib.Path("/tmp/utwo_icon_base.png")
+          data = ico_path.read_bytes()
+          count = struct.unpack_from("<H", data, 4)[0]
+          best = None
+          for i in range(count):
+              off = 6 + i * 16
+              w, h, _, _, _, _, size, img_off = struct.unpack_from("<BBBBHHII", data, off)
+              w = 256 if w == 0 else w
+              chunk = data[img_off:img_off + size]
+              if chunk.startswith(b"\x89PNG\r\n\x1a\n"):
+                  if best is None or w > best[0]:
+                      best = (w, chunk)
+          if best is not None:
+              base_png.write_bytes(best[1])
+          else:
+              shutil.copyfile("src-tauri/icons/128x128.png", base_png)
+          PY
+
+          ICONSET="/tmp/utwo.iconset"
+          rm -rf "$ICONSET"
+          mkdir -p "$ICONSET"
+          for sz in 16 32 128 256 512; do
+            sips -z "$sz" "$sz" /tmp/utwo_icon_base.png --out "$ICONSET/icon_${sz}x${sz}.png" >/dev/null
+            sz2=$((sz * 2))
+            sips -z "$sz2" "$sz2" /tmp/utwo_icon_base.png --out "$ICONSET/icon_${sz}x${sz}@2x.png" >/dev/null
+          done
+          iconutil -c icns "$ICONSET" -o src-tauri/icons/icon.icns
+          ls -lh src-tauri/icons/icon.icns
+
+      - name: Download bundled uv binary (${{ matrix.uv_triple }})
+        run: |
+          mkdir -p macos-tools
+          curl -LsSf "https://github.com/astral-sh/uv/releases/latest/download/uv-${{ matrix.uv_triple }}.tar.gz" -o /tmp/uv.tar.gz
+          tar -xzf /tmp/uv.tar.gz -C /tmp
+          cp "/tmp/uv-${{ matrix.uv_triple }}/uv" macos-tools/uv
+          chmod +x macos-tools/uv
+          file macos-tools/uv
+
+      - name: Verify macOS Python dependency resolution (arm64)
+        if: matrix.arch_label == 'arm64'
+        run: |
+          ./macos-tools/uv pip compile worker/pyproject-macos.toml --python-version 3.11 --python-platform aarch64-apple-darwin -o /tmp/macos-arm64-lock.txt
+          head -n 30 /tmp/macos-arm64-lock.txt
+
+      - name: Build Tauri macOS .app (${{ matrix.target }})
+        run: |
+          VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
+          echo "APP_VERSION=${VERSION}" >> "$GITHUB_ENV"
+          echo "Building UTWO UVR Studio v${VERSION} for ${{ matrix.target }}..."
+          tauri build --bundles app --target ${{ matrix.target }} --config src-tauri/tauri.macos.conf.json
+
+      - name: Prepare, ad-hoc sign, and package DMG
+        run: |
+          APP_PATH="src-tauri/target/${{ matrix.target }}/release/bundle/macos/UTWO UVR Studio.app"
+          test -d "$APP_PATH"
+
+          chmod +x "$APP_PATH/Contents/Resources/tools/uv"
+          chmod +x "$APP_PATH/Contents/Resources/setup-macos.sh"
+
+          # Ad-hoc sign so Apple Silicon (arm64) macOS allows execution cleanly
+          codesign --force --deep --sign - "$APP_PATH"
+          codesign --verify --deep --strict "$APP_PATH"
+
+          STAGE="/tmp/dmg-stage-${{ matrix.arch_label }}"
+          rm -rf "$STAGE"
+          mkdir -p "$STAGE"
+          cp -R "$APP_PATH" "$STAGE/"
+          ln -s /Applications "$STAGE/Applications"
+
+          cat > "$STAGE/README-macOS.txt" <<'EOF'
+          UTWO UVR Studio for macOS
+          =========================
+
+          1. Drag "UTWO UVR Studio.app" into the Applications folder.
+          2. First launch (unsigned open-source build):
+             - Right-click "UTWO UVR Studio" in Applications and click Open, OR
+             - Run in Terminal: xattr -cr "/Applications/UTWO UVR Studio.app"
+          3. On first launch, the app automatically installs its isolated Python 3.11
+             AI engine (PyTorch MPS on Apple Silicon / CPU on Intel) into:
+               ~/Library/Application Support/UTWO UVR Studio/worker/.venv
+             (takes ~1-3 minutes once; subsequent launches are instant).
+          4. Separated stems are saved to ~/Music/UTWO UVR Studio by default.
+          EOF
+
+          mkdir -p dist-macos
+          DMG_NAME="UTWO-UVR-Studio-${APP_VERSION}-macos-${{ matrix.arch_label }}.dmg"
+          hdiutil create \
+            -volname "UTWO UVR Studio" \
+            -srcfolder "$STAGE" \
+            -ov \
+            -format UDZO \
+            "dist-macos/${DMG_NAME}"
+
+          ls -lh "dist-macos/${DMG_NAME}"
+          shasum -a 256 "dist-macos/${DMG_NAME}"
+
+      - name: Upload DMG artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-dmg-${{ matrix.arch_label }}
+          path: dist-macos/*.dmg
+          if-no-files-found: error
+
+  attach-to-release:
+    name: Attach macOS DMGs to GitHub Release
+    needs: build-macos
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Download built DMGs
+        uses: actions/download-artifact@v4
+        with:
+          pattern: macos-dmg-*
+          path: release-assets
+          merge-multiple: true
+
+      - name: Upload macOS DMGs to target GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ls -lh release-assets/
+
+          if [ "${{ github.event_name }}" = "release" ]; then
+            TAG="${{ github.event.release.tag_name }}"
+          elif [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ -n "${{ inputs.release_tag }}" ]; then
+            TAG="${{ inputs.release_tag }}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            TAG="${{ github.ref_name }}"
+          else
+            VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
+            TAG="v${VERSION}"
+          fi
+
+          echo "Target release tag: ${TAG}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            echo "Release ${TAG} exists — uploading macOS DMG assets..."
+            gh release upload "${TAG}" release-assets/*.dmg --clobber
+            echo "Done! Updated release: https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+          else
+            echo "Release ${TAG} does not exist yet — skipping release upload (artifacts are still attached to this workflow run)."
+          fi

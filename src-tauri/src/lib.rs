@@ -46,13 +46,76 @@ struct AnalyzeStemInput {
     path: String,
 }
 
-/// Locate the UTWO UVR project root (works both during `cargo run` and when launched from target/release or root).
+/// Sync bundled worker scripts from the read-only macOS `.app/Contents/Resources/`
+/// into the writable `~/Library/Application Support/UTWO UVR Studio/` directory.
+#[cfg(target_os = "macos")]
+fn sync_macos_bundle_resources(resources_dir: &Path, data_dir: &Path) {
+    let dst_worker = data_dir.join("worker");
+    let _ = std::fs::create_dir_all(&dst_worker);
+    let _ = std::fs::create_dir_all(data_dir.join("models"));
+    let _ = std::fs::create_dir_all(data_dir.join("output"));
+
+    let copy_if_changed = |src: PathBuf, dst: PathBuf| {
+        if !src.is_file() {
+            return;
+        }
+        if let Ok(src_bytes) = std::fs::read(&src) {
+            let same = std::fs::read(&dst)
+                .map(|b| b == src_bytes)
+                .unwrap_or(false);
+            if !same {
+                let _ = std::fs::write(&dst, &src_bytes);
+            }
+        }
+    };
+
+    let src_worker = resources_dir.join("worker");
+    copy_if_changed(src_worker.join("worker.py"), dst_worker.join("worker.py"));
+    copy_if_changed(
+        src_worker.join("music_analysis.py"),
+        dst_worker.join("music_analysis.py"),
+    );
+    copy_if_changed(
+        src_worker.join("pyproject-macos.toml"),
+        dst_worker.join("pyproject-macos.toml"),
+    );
+    copy_if_changed(
+        src_worker.join("pyproject-macos.toml"),
+        dst_worker.join("pyproject.toml"),
+    );
+    copy_if_changed(
+        resources_dir.join("setup-macos.sh"),
+        data_dir.join("setup-macos.sh"),
+    );
+}
+
+/// Locate the UTWO UVR project root (works during `cargo run`, Windows installs, and macOS `.app` bundles).
 fn resolve_project_root() -> PathBuf {
     let mut candidates = Vec::new();
     let mut exe_dir_fallback = None;
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
             exe_dir_fallback = Some(dir.to_path_buf());
+
+            #[cfg(target_os = "macos")]
+            {
+                if let Some(contents_dir) = dir.parent() {
+                    let resources_dir = contents_dir.join("Resources");
+                    if resources_dir.join("worker").join("worker.py").exists() {
+                        let base = std::env::var_os("HOME")
+                            .map(|h| {
+                                PathBuf::from(h)
+                                    .join("Library")
+                                    .join("Application Support")
+                                    .join("UTWO UVR Studio")
+                            })
+                            .unwrap_or_else(|| std::env::temp_dir().join("utwo-uvr-studio"));
+                        sync_macos_bundle_resources(&resources_dir, &base);
+                        return base;
+                    }
+                }
+            }
+
             candidates.push(dir.to_path_buf());
             if let Some(p1) = dir.parent() {
                 candidates.push(p1.to_path_buf());
@@ -80,6 +143,18 @@ fn resolve_project_root() -> PathBuf {
     exe_dir_fallback
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn resolve_default_output_dir(project_root: &Path) -> PathBuf {
+    #[cfg(target_os = "macos")]
+    {
+        if !project_root.join(".git").exists() {
+            if let Some(home) = std::env::var_os("HOME") {
+                return PathBuf::from(home).join("Music").join("UTWO UVR Studio");
+            }
+        }
+    }
+    project_root.join("output")
 }
 
 /// Sanitize an audio file stem into a safe Windows directory name while preserving
@@ -148,7 +223,7 @@ async fn get_system_status(
 ) -> Result<SystemStatus, String> {
     let worker_info = state.worker.request(&app, json!({ "cmd": "info" })).await?;
     let onnx_cpp = onnx_bridge::probe_onnx_cpp_backend(&state.project_root);
-    let default_output_dir = state.project_root.join("output");
+    let default_output_dir = resolve_default_output_dir(&state.project_root);
     let _ = std::fs::create_dir_all(&default_output_dir);
 
     Ok(SystemStatus {
@@ -193,7 +268,7 @@ async fn separate_track(
         .output_dir
         .filter(|s| !s.trim().is_empty())
         .map(PathBuf::from)
-        .unwrap_or_else(|| state.project_root.join("output"));
+        .unwrap_or_else(|| resolve_default_output_dir(&state.project_root));
 
     let job_out = base_out.join(song_slug);
 
@@ -278,7 +353,7 @@ async fn warmup_model(
     model_filename: String,
     device_mode: Option<String>,
 ) -> Result<Value, String> {
-    let default_out = state.project_root.join("output");
+    let default_out = resolve_default_output_dir(&state.project_root);
     state
         .worker
         .request(
@@ -371,6 +446,30 @@ fn open_in_explorer(path: String) -> Result<(), String> {
                 .spawn()
                 .map_err(|e| format!("Explorer error: {e}"))?;
         }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let p = Path::new(&path);
+        let mut cmd = std::process::Command::new("open");
+        if p.is_file() {
+            cmd.arg("-R").arg(p);
+        } else {
+            cmd.arg(p);
+        }
+        cmd.spawn().map_err(|e| format!("Finder error: {e}"))?;
+    }
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let p = Path::new(&path);
+        let target = if p.is_file() {
+            p.parent().unwrap_or(p)
+        } else {
+            p
+        };
+        std::process::Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map_err(|e| format!("File manager error: {e}"))?;
     }
     Ok(())
 }

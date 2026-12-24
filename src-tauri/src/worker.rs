@@ -66,13 +66,19 @@ impl WorkerManager {
 
         let venv_dir = self.project_root.join("worker").join(".venv");
         let worker_script = self.project_root.join("worker").join("worker.py");
-        let resolved_py = resolve_worker_python(&venv_dir)?;
         if !worker_script.exists() {
             return Err(format!(
                 "Worker script missing at {}",
                 worker_script.display()
             ));
         }
+
+        #[cfg(not(target_os = "windows"))]
+        {
+            self.ensure_unix_venv(app, &venv_dir).await?;
+        }
+
+        let resolved_py = resolve_worker_python(&venv_dir)?;
 
         let mut cmd = Command::new(&resolved_py.executable);
         cmd.arg("-u")
@@ -82,11 +88,15 @@ impl WorkerManager {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .env("PYTHONFAULTHANDLER", "1")
-            // UTF-8 everywhere (pipes, open(), subprocess) regardless of the Windows locale
+            // UTF-8 everywhere (pipes, open(), subprocess) regardless of OS locale
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8:backslashreplace")
             .env("VIRTUAL_ENV", &venv_dir)
             .kill_on_drop(true);
+        #[cfg(target_os = "macos")]
+        {
+            cmd.env("PYTORCH_ENABLE_MPS_FALLBACK", "1");
+        }
         if let Some(site_pkgs) = &resolved_py.pythonpath {
             cmd.env("PYTHONPATH", site_pkgs);
         }
@@ -327,6 +337,100 @@ impl WorkerManager {
         *self.stdin.lock().await = None;
     }
 
+    #[cfg(not(target_os = "windows"))]
+    async fn ensure_unix_venv(&self, app: &AppHandle, venv_dir: &Path) -> Result<(), String> {
+        let worker_dir = self.project_root.join("worker");
+        let pyproject_path = worker_dir.join("pyproject.toml");
+        let stamp_path = venv_dir.join(".utwo-pyproject-stamp");
+        let desired_stamp = std::fs::read_to_string(&pyproject_path).unwrap_or_default();
+
+        let py_exists = venv_dir.join("bin").join("python").is_file()
+            || venv_dir.join("bin").join("python3").is_file();
+        if py_exists {
+            if desired_stamp.is_empty() {
+                return Ok(());
+            }
+            if let Ok(existing) = std::fs::read_to_string(&stamp_path) {
+                if existing == desired_stamp {
+                    return Ok(());
+                }
+            } else {
+                // Existing manual venv without stamp: don't clobber it
+                return Ok(());
+            }
+        }
+
+        let _ = app.emit(
+            "worker-log",
+            "[host] Setting up Python AI engine (first launch may take 1–3 minutes)…",
+        );
+
+        let uv_bin = find_or_install_uv(app, &self.project_root).await?;
+        let mut cmd = Command::new(&uv_bin);
+        cmd.arg("sync")
+            .arg("--directory")
+            .arg(&worker_dir)
+            .arg("--python")
+            .arg("3.11")
+            .arg("--no-progress")
+            .env("PYTHONUTF8", "1")
+            .env("UV_LINK_MODE", "copy")
+            .env("UV_NO_PROGRESS", "1")
+            .env("UV_NATIVE_TLS", "true")
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("Failed to start uv AI engine setup: {e}"))?;
+
+        let stderr = child.stderr.take();
+        let app_err = app.clone();
+        let tail: Arc<Mutex<VecDeque<String>>> = Arc::new(Mutex::new(VecDeque::new()));
+        let tail_clone = Arc::clone(&tail);
+        let stderr_reader = tokio::spawn(async move {
+            if let Some(err) = stderr {
+                let mut lines = BufReader::new(err).lines();
+                while let Ok(Some(line)) = lines.next_line().await {
+                    if line.trim().is_empty() {
+                        continue;
+                    }
+                    {
+                        let mut t = tail_clone.lock().await;
+                        if t.len() == 40 {
+                            t.pop_front();
+                        }
+                        t.push_back(line.clone());
+                    }
+                    let _ = app_err.emit("worker-log", format!("[setup] {line}"));
+                }
+            }
+        });
+
+        let status = tokio::time::timeout(Duration::from_secs(900), child.wait())
+            .await
+            .map_err(|_| "Timed out setting up Python AI engine (15 min)".to_string())?
+            .map_err(|e| format!("AI engine setup process error: {e}"))?;
+        let _ = stderr_reader.await;
+
+        if !status.success() {
+            let last_lines: Vec<String> = tail.lock().await.iter().cloned().collect();
+            let detail = last_lines
+                .last()
+                .cloned()
+                .unwrap_or_else(|| format!("exit {:?}", status.code()));
+            return Err(format!(
+                "Automatic AI engine setup failed ({detail}). Check your internet connection or run setup-macos.sh."
+            ));
+        }
+
+        if !desired_stamp.is_empty() {
+            let _ = std::fs::write(&stamp_path, &desired_stamp);
+        }
+        let _ = app.emit("worker-log", "[host] Python AI engine setup complete.");
+        Ok(())
+    }
+
     pub async fn shutdown(&self) {
         self.cancelling.store(true, Ordering::SeqCst);
         if let Some(mut child) = self.child.lock().await.take() {
@@ -414,6 +518,7 @@ struct ResolvedPython {
 /// Resolve the worker Python executable, automatically falling back to a matching
 /// uv-managed CPython install if `worker/.venv` was created under a different Windows user profile
 /// (where uv's hardcoded trampoline path no longer exists).
+#[cfg(target_os = "windows")]
 fn resolve_worker_python(venv_dir: &Path) -> Result<ResolvedPython, String> {
     let venv_py = venv_dir.join("Scripts").join("python.exe");
     let site_pkgs = venv_dir.join("Lib").join("site-packages");
@@ -500,6 +605,7 @@ fn resolve_worker_python(venv_dir: &Path) -> Result<ResolvedPython, String> {
     ))
 }
 
+#[cfg(target_os = "windows")]
 fn find_uv_python_home(version_hint: Option<&str>) -> Option<PathBuf> {
     let appdata = std::env::var_os("APPDATA")?;
     let uv_py_dir = PathBuf::from(appdata).join("uv").join("python");
@@ -527,6 +633,82 @@ fn find_uv_python_home(version_hint: Option<&str>) -> Option<PathBuf> {
         }
     }
     fallback
+}
+
+#[cfg(not(target_os = "windows"))]
+fn resolve_worker_python(venv_dir: &Path) -> Result<ResolvedPython, String> {
+    let candidates = [
+        venv_dir.join("bin").join("python"),
+        venv_dir.join("bin").join("python3"),
+    ];
+    for py in candidates {
+        if py.is_file() {
+            return Ok(ResolvedPython {
+                executable: py,
+                pythonpath: None,
+            });
+        }
+    }
+    Err(format!(
+        "AI engine not installed yet (missing {}). Please ensure you have an internet connection and relaunch, or run setup-macos.sh.",
+        venv_dir.join("bin").join("python").display()
+    ))
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn find_or_install_uv(app: &AppHandle, project_root: &Path) -> Result<PathBuf, String> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(contents) = exe.parent().and_then(|d| d.parent()) {
+            candidates.push(contents.join("Resources").join("tools").join("uv"));
+        }
+    }
+    candidates.push(project_root.join("tools").join("uv"));
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        candidates.push(h.join(".local").join("bin").join("uv"));
+        candidates.push(h.join(".cargo").join("bin").join("uv"));
+    }
+    candidates.push(PathBuf::from("/opt/homebrew/bin/uv"));
+    candidates.push(PathBuf::from("/usr/local/bin/uv"));
+
+    for c in &candidates {
+        if c.is_file() {
+            return Ok(c.clone());
+        }
+    }
+
+    if let Ok(out) = Command::new("which").arg("uv").output().await {
+        if out.status.success() {
+            let found = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !found.is_empty() && Path::new(&found).is_file() {
+                return Ok(PathBuf::from(found));
+            }
+        }
+    }
+
+    let _ = app.emit("worker-log", "[setup] Installing uv package manager…");
+    let status = Command::new("sh")
+        .args(["-c", "curl -LsSf https://astral.sh/uv/install.sh | sh"])
+        .status()
+        .await
+        .map_err(|e| format!("Failed installing uv: {e}"))?;
+    if !status.success() {
+        return Err("Failed to install uv package manager. Check your internet connection.".to_string());
+    }
+
+    if let Some(home) = std::env::var_os("HOME") {
+        let h = PathBuf::from(home);
+        for p in [
+            h.join(".local").join("bin").join("uv"),
+            h.join(".cargo").join("bin").join("uv"),
+        ] {
+            if p.is_file() {
+                return Ok(p);
+            }
+        }
+    }
+    Ok(PathBuf::from("uv"))
 }
 
 #[cfg(test)]

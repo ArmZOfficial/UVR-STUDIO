@@ -102,6 +102,10 @@ faulthandler.enable(file=_REAL_STDERR, all_threads=True)
 # Set by the host after a crash: plain FP32, no cuDNN autotune / TF32 / forced attention kernels.
 SAFE_GPU = os.environ.get("UTWO_SAFE_GPU") == "1"
 
+# Ensure unsupported Apple Silicon MPS ops (e.g. complex STFT/iSTFT) fall back cleanly to CPU.
+if sys.platform == "darwin":
+    os.environ.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")
+
 sys.stderr = _TqdmProgressStderr(_REAL_STDERR)
 # Redirect default stdout to stderr so print() inside libraries never corrupts JSON IPC
 sys.stdout = sys.stderr
@@ -115,36 +119,50 @@ def emit(payload: dict[str, Any]) -> None:
 
 
 def setup_portable_ffmpeg() -> str | None:
-    """Expose imageio-ffmpeg's bundled binary as ffmpeg.exe in worker/bin."""
+    """Expose imageio-ffmpeg's bundled binary as ffmpeg(.exe) in worker/bin."""
     try:
         import imageio_ffmpeg
 
         src = Path(imageio_ffmpeg.get_ffmpeg_exe())
+        exe_name = "ffmpeg.exe" if sys.platform == "win32" else "ffmpeg"
+        exe_suffix = ".exe" if sys.platform == "win32" else ""
         bin_dir = Path(__file__).resolve().parent / "bin"
-        dst = bin_dir / "ffmpeg.exe"
+        dst = bin_dir / exe_name
         try:
             bin_dir.mkdir(parents=True, exist_ok=True)
             if not dst.exists() or dst.stat().st_size != src.stat().st_size:
                 # Copy atomically so concurrent startups or antivirus scans never leave a partial binary
-                fd, tmp_name = tempfile.mkstemp(prefix=".ffmpeg.", suffix=".exe", dir=str(bin_dir))
+                fd, tmp_name = tempfile.mkstemp(prefix=".ffmpeg.", suffix=exe_suffix, dir=str(bin_dir))
                 os.close(fd)
                 tmp = Path(tmp_name)
                 try:
                     shutil.copy2(src, tmp)
+                    if sys.platform != "win32":
+                        os.chmod(tmp, 0o755)
                     os.replace(tmp, dst)
                 except Exception:
                     tmp.unlink(missing_ok=True)
                     raise
+            if sys.platform != "win32":
+                try:
+                    os.chmod(dst, 0o755)
+                except OSError:
+                    pass
             os.environ["PATH"] = str(bin_dir) + os.pathsep + os.environ.get("PATH", "")
             os.environ["FFMPEG_BINARY"] = str(dst)
             return str(dst)
         except OSError:
-            # Read-only install directory (e.g. Program Files): fall back to a writable temp dir
+            # Read-only install directory (e.g. Program Files / .app bundle): fall back to a writable temp dir
             fallback_dir = Path(tempfile.gettempdir()) / "utwo-uvr-bin"
             fallback_dir.mkdir(parents=True, exist_ok=True)
-            fallback_dst = fallback_dir / "ffmpeg.exe"
+            fallback_dst = fallback_dir / exe_name
             if not fallback_dst.exists() or fallback_dst.stat().st_size != src.stat().st_size:
                 shutil.copy2(src, fallback_dst)
+            if sys.platform != "win32":
+                try:
+                    os.chmod(fallback_dst, 0o755)
+                except OSError:
+                    pass
             os.environ["PATH"] = str(fallback_dir) + os.pathsep + os.environ.get("PATH", "")
             os.environ["FFMPEG_BINARY"] = str(fallback_dst)
             return str(fallback_dst)
@@ -587,12 +605,16 @@ class SeparationEngine:
         if req == "cuda":
             if hw_backend == "cuda":
                 return "cuda", "cuda", "CUDA"
+            if hw_backend == "mps":
+                return "hybrid", "mps", "Apple MPS"
             if hw_backend == "directml":
                 return "hybrid", "directml", "CPU + GPU"
             return "cpu", "cpu", "CPU"
-        if req in ("hybrid", "cpu_gpu", "gpu"):
+        if req in ("hybrid", "cpu_gpu", "gpu", "mps"):
             if hw_backend == "cuda":
                 return "hybrid", "cuda", "CPU + GPU"
+            if hw_backend == "mps":
+                return "hybrid", "mps", "Apple MPS"
             if hw_backend == "directml":
                 return "hybrid", "directml", "CPU + GPU"
             return "cpu", "cpu", "CPU"
@@ -600,18 +622,29 @@ class SeparationEngine:
         # auto
         if hw_backend == "cuda":
             return "cuda", "cuda", "CUDA"
+        if hw_backend == "mps":
+            return "hybrid", "mps", "Apple MPS"
         if hw_backend == "directml":
             return "hybrid", "directml", "CPU + GPU"
         return "cpu", "cpu", "CPU"
 
     @staticmethod
     def _apply_device_override(sep: Any, torch_backend: str, resolved_mode: str) -> None:
-        """Apply explicit CPU / CUDA / Hybrid (CPU+GPU) execution settings on an audio-separator instance."""
+        """Apply explicit CPU / CUDA / MPS / Hybrid (CPU+GPU) execution settings on an audio-separator instance."""
         import torch
 
         if torch_backend == "cpu":
             sep.torch_device = torch.device("cpu")
             sep.onnx_execution_provider = ["CPUExecutionProvider"]
+            sep.use_autocast = False
+            sep.use_native_fp16 = False
+        elif torch_backend == "mps":
+            sep.torch_device = torch.device("mps")
+            providers = list(getattr(sep, "onnx_execution_provider", []) or [])
+            if "CoreMLExecutionProvider" in providers:
+                sep.onnx_execution_provider = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
+            else:
+                sep.onnx_execution_provider = ["CPUExecutionProvider"]
             sep.use_autocast = False
             sep.use_native_fp16 = False
         elif torch_backend == "cuda":
@@ -628,13 +661,30 @@ class SeparationEngine:
                 sep.onnx_execution_provider = ["CUDAExecutionProvider", "CPUExecutionProvider"]
 
     def _detect_hardware(self) -> tuple[str, str, int]:
-        """Detect best available backend: ('cuda' | 'directml' | 'cpu', display_name, vram_mb)."""
+        """Detect best available backend: ('cuda' | 'mps' | 'directml' | 'cpu', display_name, vram_mb)."""
         import torch
 
         if torch.cuda.is_available():
             name = torch.cuda.get_device_name(0)
             vram = int(torch.cuda.get_device_properties(0).total_memory / (1024 * 1024))
             return "cuda", name, vram
+
+        # Apple Silicon Metal Performance Shaders (MPS)
+        if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            chip_name = "Apple Silicon GPU (MPS)"
+            try:
+                import subprocess
+
+                out = subprocess.check_output(
+                    ["sysctl", "-n", "machdep.cpu.brand_string"],
+                    stderr=subprocess.DEVNULL,
+                    text=True,
+                ).strip()
+                if out:
+                    chip_name = f"{out} (MPS)"
+            except Exception:
+                pass
+            return "mps", chip_name, 0
 
         # DirectML (DirectX 12 GPU: AMD Radeon, Intel Arc / Iris Xe, older NVIDIA GTX 10xx)
         try:
@@ -707,7 +757,7 @@ class SeparationEngine:
         if cuda_ok:
             available_devices = ["cuda", "hybrid", "cpu"]
             default_device = "cuda"
-        elif backend == "directml":
+        elif backend in ("directml", "mps"):
             available_devices = ["hybrid", "cpu"]
             default_device = "hybrid"
         else:
@@ -745,6 +795,7 @@ class SeparationEngine:
             "backend": backend,
             "cuda_available": cuda_ok,
             "directml_available": backend == "directml",
+            "mps_available": backend == "mps",
             "gpu_name": gpu_name,
             "cpu_name": cpu_name,
             "vram_mb": vram_mb,
@@ -819,6 +870,11 @@ class SeparationEngine:
         gc.collect()
         if torch.cuda.is_available():
             torch.cuda.empty_cache()
+        elif hasattr(torch, "mps") and hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+            try:
+                torch.mps.empty_cache()
+            except Exception:
+                pass
 
     def separate(
         self,

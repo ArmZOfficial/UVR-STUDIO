@@ -460,6 +460,8 @@ function updateGpuStatusUI() {
 
   const cudaText = w.cuda_available
     ? `12.8 ${t("status.ok")}`
+    : w.mps_available || w.backend === "mps"
+    ? `Apple MPS ${t("status.ok")}`
     : w.directml_available
     ? `DirectML ${t("status.ok")}`
     : t("status.off");
@@ -477,7 +479,13 @@ async function initSystem() {
     const w = status.worker;
     state.presets = w.presets || [];
 
-    const hasGpu = w.backend === "cuda" || w.cuda_available || w.backend === "directml" || w.directml_available;
+    const hasGpu =
+      w.backend === "cuda" ||
+      w.cuda_available ||
+      w.backend === "mps" ||
+      w.mps_available ||
+      w.backend === "directml" ||
+      w.directml_available;
     state.availableDevices = Array.isArray(w.available_devices) && w.available_devices.length
       ? w.available_devices
       : w.cuda_available

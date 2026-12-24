@@ -114,10 +114,15 @@ fn update_cache_dir() -> PathBuf {
 }
 
 fn sanitize_asset_name(name: &str) -> String {
+    #[cfg(target_os = "macos")]
+    let fallback = "UTWO-UVR-Studio.dmg";
+    #[cfg(not(target_os = "macos"))]
+    let fallback = "UTWO-UVR-Studio-Setup.exe";
+
     let base = Path::new(name)
         .file_name()
         .and_then(|s| s.to_str())
-        .unwrap_or("UTWO-UVR-Studio-Setup.exe");
+        .unwrap_or(fallback);
     base.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_') {
@@ -204,16 +209,21 @@ fn verify_installer_file(
     }
 
     let mut file = std::fs::File::open(path).map_err(|e| format!("Cannot open installer: {e}"))?;
-    let mut header = [0u8; 2];
-    file.read_exact(&mut header)
-        .map_err(|e| format!("Cannot read installer header: {e}"))?;
-    if &header != b"MZ" {
-        return Err("Downloaded file is not a valid Windows executable".to_string());
-    }
+    #[cfg(target_os = "windows")]
+    let pe_header = {
+        let mut header = [0u8; 2];
+        file.read_exact(&mut header)
+            .map_err(|e| format!("Cannot read installer header: {e}"))?;
+        if &header != b"MZ" {
+            return Err("Downloaded file is not a valid Windows executable".to_string());
+        }
+        header
+    };
 
     if let Some(expected_hex) = expected_sha256 {
         let mut hasher = Sha256::new();
-        hasher.update(header);
+        #[cfg(target_os = "windows")]
+        hasher.update(pe_header);
         let mut buf = vec![0u8; 256 * 1024];
         loop {
             let n = file
@@ -235,6 +245,7 @@ fn verify_installer_file(
     Ok(size)
 }
 
+#[cfg(target_os = "windows")]
 fn pick_setup_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
     assets
         .iter()
@@ -247,6 +258,37 @@ fn pick_setup_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
                 .iter()
                 .find(|a| a.name.to_ascii_lowercase().ends_with(".exe"))
         })
+}
+
+#[cfg(target_os = "macos")]
+fn pick_setup_asset(assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
+    let arch_tags: &[&str] = if cfg!(target_arch = "aarch64") {
+        &["arm64", "aarch64"]
+    } else {
+        &["x64", "x86_64", "intel"]
+    };
+    assets
+        .iter()
+        .find(|a| {
+            let low = a.name.to_ascii_lowercase();
+            low.ends_with(".dmg") && arch_tags.iter().any(|tag| low.contains(tag))
+        })
+        .or_else(|| {
+            assets.iter().find(|a| {
+                let low = a.name.to_ascii_lowercase();
+                low.ends_with(".dmg") && low.contains("universal")
+            })
+        })
+        .or_else(|| {
+            assets
+                .iter()
+                .find(|a| a.name.to_ascii_lowercase().ends_with(".dmg"))
+        })
+}
+
+#[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+fn pick_setup_asset(_assets: &[GitHubAsset]) -> Option<&GitHubAsset> {
+    None
 }
 
 async fn fallback_check_via_redirect(client: &reqwest::Client) -> Result<GitHubRelease, String> {
@@ -271,6 +313,16 @@ async fn fallback_check_via_redirect(client: &reqwest::Client) -> Result<GitHubR
         .to_string();
 
     let clean_ver = normalize_version(&tag);
+    #[cfg(target_os = "macos")]
+    let asset_name = {
+        let arch = if cfg!(target_arch = "aarch64") {
+            "arm64"
+        } else {
+            "x64"
+        };
+        format!("UTWO-UVR-Studio-{clean_ver}-macos-{arch}.dmg")
+    };
+    #[cfg(not(target_os = "macos"))]
     let asset_name = format!("UTWO-UVR-Studio-Setup-{clean_ver}.exe");
     let download_url = format!(
         "https://github.com/{GITHUB_OWNER}/{GITHUB_REPO}/releases/download/{tag}/{asset_name}"
@@ -552,7 +604,8 @@ pub async fn download_update(
             return Err("Update checksum verification failed".to_string());
         }
     }
-    // Verify PE header ("MZ")
+    // Verify PE header ("MZ") on Windows
+    #[cfg(target_os = "windows")]
     {
         let mut f = std::fs::File::open(&part_path)
             .map_err(|e| format!("Cannot re-open update file: {e}"))?;
@@ -627,25 +680,40 @@ pub async fn install_update_and_restart(
     // Stop the Python AI worker cleanly before exiting
     worker.shutdown().await;
 
-    let mut cmd = std::process::Command::new(&ready.installer_path);
-    cmd.arg("--update")
-        .arg("--dir")
-        .arg(project_root)
-        .arg("--wait-pid")
-        .arg(std::process::id().to_string());
-
-    if let Some(l) = lang.filter(|s| s == "th" || s == "en") {
-        cmd.arg("--lang").arg(l);
-    }
-
     #[cfg(target_os = "windows")]
     {
+        let mut cmd = std::process::Command::new(&ready.installer_path);
+        cmd.arg("--update")
+            .arg("--dir")
+            .arg(project_root)
+            .arg("--wait-pid")
+            .arg(std::process::id().to_string());
+
+        if let Some(l) = lang.filter(|s| s == "th" || s == "en") {
+            cmd.arg("--lang").arg(l);
+        }
+
         use std::os::windows::process::CommandExt;
         cmd.creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+
+        cmd.spawn()
+            .map_err(|e| format!("Failed launching updater: {e}"))?;
     }
 
-    cmd.spawn()
-        .map_err(|e| format!("Failed launching updater: {e}"))?;
+    #[cfg(target_os = "macos")]
+    {
+        let _ = lang;
+        std::process::Command::new("open")
+            .arg(&ready.installer_path)
+            .spawn()
+            .map_err(|e| format!("Failed opening DMG updater: {e}"))?;
+    }
+
+    #[cfg(all(not(target_os = "windows"), not(target_os = "macos")))]
+    {
+        let _ = lang;
+        return Err("Automatic install is not supported on this OS".to_string());
+    }
 
     // Exit the app so the installer can replace files immediately and relaunch
     app.exit(0);

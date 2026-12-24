@@ -21,7 +21,8 @@ pub struct OnnxNativeStatus {
     pub directml_dll_present: bool,
 }
 
-pub fn probe_onnx_cpp_backend(project_root: &Path) -> OnnxNativeStatus {
+#[cfg(target_os = "windows")]
+fn find_onnx_library(project_root: &Path) -> (Option<std::path::PathBuf>, bool, bool) {
     let capi_dir = project_root
         .join("worker")
         .join(".venv")
@@ -33,8 +34,44 @@ pub fn probe_onnx_cpp_backend(project_root: &Path) -> OnnxNativeStatus {
     let dll_path = capi_dir.join("onnxruntime.dll");
     let cuda_ep_present = capi_dir.join("onnxruntime_providers_cuda.dll").exists();
     let directml_present = capi_dir.join("DirectML.dll").exists();
+    (
+        dll_path.exists().then_some(dll_path),
+        cuda_ep_present,
+        directml_present,
+    )
+}
 
-    if !dll_path.exists() {
+#[cfg(not(target_os = "windows"))]
+fn find_onnx_library(project_root: &Path) -> (Option<std::path::PathBuf>, bool, bool) {
+    let lib_root = project_root.join("worker").join(".venv").join("lib");
+    let Ok(entries) = std::fs::read_dir(&lib_root) else {
+        return (None, false, false);
+    };
+    for entry in entries.flatten() {
+        let capi_dir = entry
+            .path()
+            .join("site-packages")
+            .join("onnxruntime")
+            .join("capi");
+        let Ok(capi_entries) = std::fs::read_dir(&capi_dir) else {
+            continue;
+        };
+        for file in capi_entries.flatten() {
+            let name = file.file_name().to_string_lossy().to_string();
+            let is_ort = name.starts_with("libonnxruntime")
+                && (name.ends_with(".dylib") || name.contains(".so"));
+            if is_ort && file.path().is_file() {
+                return (Some(file.path()), false, false);
+            }
+        }
+    }
+    (None, false, false)
+}
+
+pub fn probe_onnx_cpp_backend(project_root: &Path) -> OnnxNativeStatus {
+    let (dll_opt, cuda_ep_present, directml_present) = find_onnx_library(project_root);
+
+    let Some(dll_path) = dll_opt else {
         return OnnxNativeStatus {
             linked: false,
             dll_path: None,
@@ -42,7 +79,7 @@ pub fn probe_onnx_cpp_backend(project_root: &Path) -> OnnxNativeStatus {
             cuda_ep_dll_present: cuda_ep_present,
             directml_dll_present: directml_present,
         };
-    }
+    };
 
     unsafe {
         match libloading::Library::new(&dll_path) {

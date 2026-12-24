@@ -1,6 +1,8 @@
 # build output
 target/
 dist/
+macos-tools/
+src-tauri/icons/icon.icns
 src-tauri/gen/schemas/
 /UTWO UVR Studio.exe
 
