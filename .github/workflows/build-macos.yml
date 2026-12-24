@@ -149,10 +149,15 @@ jobs:
           file macos-tools/uv
 
       - name: Build diffq wheel (PyPI has no macOS wheel)
+        env:
+          # uv resolves for both Mac architectures at once, so each app needs a wheel that covers both.
+          ARCHFLAGS: "-arch arm64 -arch x86_64"
+          _PYTHON_HOST_PLATFORM: macosx-11.0-universal2
+          MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
           ./macos-tools/uv run --no-project --python 3.11 --managed-python --with pip \
             python -m pip wheel --no-deps diffq==0.2.4 -w worker/wheels
-          ls -lh worker/wheels
+          ls worker/wheels/diffq-*universal2.whl
 
       - name: Build Tauri macOS .app (${{ matrix.target }})
         run: |

@@ -62,7 +62,8 @@ rm -f "${WORKER_DIR}/uv.lock"
 # The app ships this wheel; a source checkout builds it once (needs Xcode Command Line Tools).
 if ! ls "${WORKER_DIR}"/wheels/diffq-*.whl >/dev/null 2>&1; then
   echo "[*] Building diffq wheel..."
-  "${UV_BIN}" run --no-project --python 3.11 --managed-python --with pip \
+  ARCHFLAGS="-arch arm64 -arch x86_64" _PYTHON_HOST_PLATFORM=macosx-11.0-universal2 MACOSX_DEPLOYMENT_TARGET=11.0 \
+    "${UV_BIN}" run --no-project --python 3.11 --managed-python --with pip \
     python -m pip wheel --no-deps diffq==0.2.4 -w "${WORKER_DIR}/wheels"
 fi
 
