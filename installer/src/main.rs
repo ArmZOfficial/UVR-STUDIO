@@ -175,7 +175,11 @@ fn default_dir() -> PathBuf {
 }
 
 fn engine_present(dir: &Path) -> bool {
-    dir.join("worker").join(".venv").join("Scripts").join("python.exe").exists()
+    let venv = dir.join("worker").join(".venv");
+    let sp = venv.join("Lib").join("site-packages");
+    venv.join("Scripts").join("python.exe").is_file()
+        && sp.join("torch").join("__init__.py").is_file()
+        && sp.join("audio_separator").join("__init__.py").is_file()
 }
 
 // ── install ─────────────────────────────────────────────────────────────

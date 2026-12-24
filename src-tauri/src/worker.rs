@@ -91,7 +91,9 @@ impl WorkerManager {
             // UTF-8 everywhere (pipes, open(), subprocess) regardless of OS locale
             .env("PYTHONUTF8", "1")
             .env("PYTHONIOENCODING", "utf-8:backslashreplace")
+            .env("PYTHONNOUSERSITE", "1")
             .env("VIRTUAL_ENV", &venv_dir)
+            .env_remove("PYTHONHOME")
             .kill_on_drop(true);
         #[cfg(target_os = "macos")]
         {
@@ -99,6 +101,8 @@ impl WorkerManager {
         }
         if let Some(site_pkgs) = &resolved_py.pythonpath {
             cmd.env("PYTHONPATH", site_pkgs);
+        } else {
+            cmd.env_remove("PYTHONPATH");
         }
         if self.safe_gpu.load(Ordering::SeqCst) {
             cmd.env("UTWO_SAFE_GPU", "1");
@@ -270,7 +274,9 @@ impl WorkerManager {
     }
 
     /// Sends a request; if the worker dies natively during separation/warmup, restarts it once
-    /// in safe GPU mode (FP32, PyTorch defaults) and retries.
+    /// in safe GPU mode (FP32, PyTorch defaults) and retries. On Unix/macOS, if the worker
+    /// reports a missing core Python module (e.g. from an interrupted first-launch venv setup),
+    /// shuts down the broken worker, clears its stamp, and automatically repairs & retries once.
     pub async fn request(&self, app: &AppHandle, payload: Value) -> Result<Value, String> {
         let cmd = payload.get("cmd").and_then(|v| v.as_str()).unwrap_or("").to_string();
         match self.request_once(app, payload.clone()).await {
@@ -283,6 +289,28 @@ impl WorkerManager {
                     "worker-log",
                     format!("[host] {e}; restarting worker in safe GPU mode and retrying"),
                 );
+                self.request_once(app, payload).await
+            }
+            #[cfg(target_os = "windows")]
+            Err(e) if is_missing_core_module_error(&e) => {
+                self.shutdown().await;
+                Err(format!(
+                    "{e} — AI engine is incomplete. Open \"UVR Studio - Set up AI engine\" from the Start menu or run setup.bat."
+                ))
+            }
+            #[cfg(not(target_os = "windows"))]
+            Err(e) if is_missing_core_module_error(&e) => {
+                let _ = app.emit(
+                    "worker-log",
+                    format!("[host] Detected incomplete Python runtime ({e}); repairing AI engine…"),
+                );
+                self.shutdown().await;
+                let stamp = self
+                    .project_root
+                    .join("worker")
+                    .join(".venv")
+                    .join(".utwo-pyproject-stamp");
+                let _ = std::fs::remove_file(&stamp);
                 self.request_once(app, payload).await
             }
             other => other,
@@ -346,7 +374,9 @@ impl WorkerManager {
 
         let py_exists = venv_dir.join("bin").join("python").is_file()
             || venv_dir.join("bin").join("python3").is_file();
-        if py_exists {
+        let core_installed = py_exists && unix_venv_has_core_packages(venv_dir);
+
+        if core_installed {
             if desired_stamp.is_empty() {
                 return Ok(());
             }
@@ -354,35 +384,68 @@ impl WorkerManager {
                 if existing == desired_stamp {
                     return Ok(());
                 }
-            } else {
-                // Existing manual venv without stamp: don't clobber it
+            } else if verify_unix_venv_imports(venv_dir).await.is_ok() {
+                // Existing healthy manual venv (e.g. from setup-macos.sh): record stamp and reuse
+                let _ = std::fs::write(&stamp_path, &desired_stamp);
                 return Ok(());
             }
         }
 
+        let repairing = py_exists && !core_installed;
+        let start_msg = if repairing {
+            "Repairing incomplete AI engine…"
+        } else {
+            "Installing AI engine (first launch, 1–3 min)…"
+        };
         let _ = app.emit(
-            "worker-log",
-            "[host] Setting up Python AI engine (first launch may take 1–3 minutes)…",
+            "setup-status",
+            json!({
+                "active": true,
+                "stage": if repairing { "repairing" } else { "installing" },
+                "message": start_msg
+            }),
         );
+        let _ = app.emit("worker-log", format!("[host] {start_msg}"));
 
-        let uv_bin = find_or_install_uv(app, &self.project_root).await?;
+        // If an earlier uv sync was interrupted after creating an empty .venv/bin/python
+        // (or left a stale lockfile from another macOS/arch), clean it so uv sync rebuilds cleanly.
+        if repairing {
+            let _ = std::fs::remove_dir_all(venv_dir);
+            let _ = std::fs::remove_file(worker_dir.join("uv.lock"));
+        } else if !desired_stamp.is_empty() {
+            let existing = std::fs::read_to_string(&stamp_path).unwrap_or_default();
+            if existing != desired_stamp {
+                let _ = std::fs::remove_file(worker_dir.join("uv.lock"));
+            }
+        }
+
+        let uv_bin = find_or_install_uv(app, &self.project_root).await.inspect_err(|_| {
+            let _ = app.emit("setup-status", json!({ "active": false }));
+        })?;
+
         let mut cmd = Command::new(&uv_bin);
         cmd.arg("sync")
             .arg("--directory")
             .arg(&worker_dir)
             .arg("--python")
             .arg("3.11")
+            .arg("--managed-python")
             .arg("--no-progress")
             .env("PYTHONUTF8", "1")
             .env("UV_LINK_MODE", "copy")
             .env("UV_NO_PROGRESS", "1")
             .env("UV_NATIVE_TLS", "true")
+            .env_remove("VIRTUAL_ENV")
+            .env_remove("PYTHONHOME")
+            .env_remove("PYTHONPATH")
+            .env_remove("UV_PROJECT_ENVIRONMENT")
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
 
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| format!("Failed to start uv AI engine setup: {e}"))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            let _ = app.emit("setup-status", json!({ "active": false }));
+            format!("Failed to start uv AI engine setup: {e}")
+        })?;
 
         let stderr = child.stderr.take();
         let app_err = app.clone();
@@ -392,7 +455,8 @@ impl WorkerManager {
             if let Some(err) = stderr {
                 let mut lines = BufReader::new(err).lines();
                 while let Ok(Some(line)) = lines.next_line().await {
-                    if line.trim().is_empty() {
+                    let trimmed = line.trim();
+                    if trimmed.is_empty() {
                         continue;
                     }
                     {
@@ -400,20 +464,39 @@ impl WorkerManager {
                         if t.len() == 40 {
                             t.pop_front();
                         }
-                        t.push_back(line.clone());
+                        t.push_back(trimmed.to_string());
                     }
-                    let _ = app_err.emit("worker-log", format!("[setup] {line}"));
+                    let _ = app_err.emit("worker-log", format!("[setup] {trimmed}"));
+                    let _ = app_err.emit(
+                        "setup-status",
+                        json!({
+                            "active": true,
+                            "stage": "installing",
+                            "message": trimmed
+                        }),
+                    );
                 }
             }
         });
 
-        let status = tokio::time::timeout(Duration::from_secs(900), child.wait())
-            .await
-            .map_err(|_| "Timed out setting up Python AI engine (15 min)".to_string())?
-            .map_err(|e| format!("AI engine setup process error: {e}"))?;
+        let wait_res = tokio::time::timeout(Duration::from_secs(900), child.wait()).await;
         let _ = stderr_reader.await;
 
+        let status = match wait_res {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                let _ = app.emit("setup-status", json!({ "active": false }));
+                return Err(format!("AI engine setup process error: {e}"));
+            }
+            Err(_) => {
+                let _ = child.kill().await;
+                let _ = app.emit("setup-status", json!({ "active": false }));
+                return Err("Timed out setting up Python AI engine (15 min)".to_string());
+            }
+        };
+
         if !status.success() {
+            let _ = app.emit("setup-status", json!({ "active": false }));
             let last_lines: Vec<String> = tail.lock().await.iter().cloned().collect();
             let detail = last_lines
                 .last()
@@ -424,9 +507,26 @@ impl WorkerManager {
             ));
         }
 
+        let _ = app.emit(
+            "setup-status",
+            json!({
+                "active": true,
+                "stage": "verifying",
+                "message": "Verifying PyTorch & audio-separator…"
+            }),
+        );
+
+        if let Err(verify_err) = verify_unix_venv_imports(venv_dir).await {
+            let _ = app.emit("setup-status", json!({ "active": false }));
+            return Err(format!(
+                "AI engine verification failed after setup ({verify_err}). Please check your internet connection and retry, or run setup-macos.sh."
+            ));
+        }
+
         if !desired_stamp.is_empty() {
             let _ = std::fs::write(&stamp_path, &desired_stamp);
         }
+        let _ = app.emit("setup-status", json!({ "active": false }));
         let _ = app.emit("worker-log", "[host] Python AI engine setup complete.");
         Ok(())
     }
@@ -633,6 +733,75 @@ fn find_uv_python_home(version_hint: Option<&str>) -> Option<PathBuf> {
         }
     }
     fallback
+}
+
+fn is_missing_core_module_error(err: &str) -> bool {
+    err.contains("No module named 'torch'")
+        || err.contains("No module named 'audio_separator'")
+        || err.contains("No module named 'soundfile'")
+        || err.contains("No module named 'imageio_ffmpeg'")
+        || err.contains("No module named 'onnxruntime'")
+}
+
+#[cfg(not(target_os = "windows"))]
+fn unix_venv_has_core_packages(venv_dir: &Path) -> bool {
+    let lib_root = venv_dir.join("lib");
+    let Ok(entries) = std::fs::read_dir(&lib_root) else {
+        return false;
+    };
+    for entry in entries.flatten() {
+        let sp = entry.path().join("site-packages");
+        if sp.join("torch").join("__init__.py").is_file()
+            && sp.join("audio_separator").join("__init__.py").is_file()
+            && (sp.join("soundfile.py").is_file() || sp.join("soundfile").is_dir())
+            && sp.join("imageio_ffmpeg").join("__init__.py").is_file()
+        {
+            return true;
+        }
+    }
+    false
+}
+
+#[cfg(not(target_os = "windows"))]
+async fn verify_unix_venv_imports(venv_dir: &Path) -> Result<(), String> {
+    let py = if venv_dir.join("bin").join("python").is_file() {
+        venv_dir.join("bin").join("python")
+    } else {
+        venv_dir.join("bin").join("python3")
+    };
+    if !py.is_file() {
+        return Err(format!("missing {}", py.display()));
+    }
+    let output = tokio::time::timeout(
+        Duration::from_secs(60),
+        Command::new(&py)
+            .args([
+                "-c",
+                "import torch, audio_separator, soundfile, imageio_ffmpeg",
+            ])
+            .env("PYTHONUTF8", "1")
+            .env("PYTHONNOUSERSITE", "1")
+            .env("VIRTUAL_ENV", venv_dir)
+            .env_remove("PYTHONHOME")
+            .env_remove("PYTHONPATH")
+            .output(),
+    )
+    .await
+    .map_err(|_| "import verification timed out".to_string())?
+    .map_err(|e| format!("failed spawning verification python: {e}"))?;
+
+    if output.status.success() {
+        Ok(())
+    } else {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let line = stderr
+            .lines()
+            .rev()
+            .find(|l| !l.trim().is_empty())
+            .unwrap_or("unknown import error")
+            .trim();
+        Err(line.to_string())
+    }
 }
 
 #[cfg(not(target_os = "windows"))]

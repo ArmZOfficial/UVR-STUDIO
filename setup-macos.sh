@@ -51,16 +51,24 @@ if [ -z "${UV_BIN}" ]; then
   fi
 fi
 
+unset VIRTUAL_ENV PYTHONHOME PYTHONPATH UV_PROJECT_ENVIRONMENT
 export PYTHONUTF8=1
+export PYTHONNOUSERSITE=1
 export UV_LINK_MODE=copy
 export UV_NATIVE_TLS=true
 
+rm -f "${WORKER_DIR}/uv.lock"
+
 echo "[*] Syncing Python 3.11 + PyTorch + audio-separator..."
-"${UV_BIN}" sync --directory "${WORKER_DIR}" --python 3.11
+"${UV_BIN}" sync --directory "${WORKER_DIR}" --python 3.11 --managed-python
 
 echo "[*] Verifying AI runtime..."
 PYTORCH_ENABLE_MPS_FALLBACK=1 "${WORKER_DIR}/.venv/bin/python" -c \
   "import torch, audio_separator, soundfile, imageio_ffmpeg; print('[OK] torch', torch.__version__, 'mps:', hasattr(torch.backends, 'mps') and torch.backends.mps.is_available())"
+
+if [ -f "${WORKER_DIR}/pyproject.toml" ]; then
+  cp "${WORKER_DIR}/pyproject.toml" "${WORKER_DIR}/.venv/.utwo-pyproject-stamp"
+fi
 
 echo ""
 echo "[OK] Setup complete! You can now open UTWO UVR Studio."

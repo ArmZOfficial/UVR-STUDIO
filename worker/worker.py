@@ -214,52 +214,56 @@ def _patch_audio_separator() -> None:
     #    for MP3, 'VORBIS'/'OPUS' for OGG, 'FLOAT'/'PCM_32' for 32-bit WAV) straight into
     #    sf.write(..., subtype=output_subtype), crashing whenever saving WAV or FLAC from
     #    lossy or incompatible-bit-depth sources. Normalize to a valid subtype for the target.
-    orig_write_sf = CommonSeparator.write_audio_soundfile
+    #    Guarded with hasattr because older releases (e.g. 0.24.x on Intel macOS) do not define it.
+    if hasattr(CommonSeparator, "write_audio_soundfile"):
+        orig_write_sf = CommonSeparator.write_audio_soundfile
 
-    def safe_write_audio_soundfile(self, stem_path: str, stem_source):  # type: ignore[no-untyped-def]
-        fmt = Path(stem_path).suffix.lstrip(".").upper() or (self.output_format or "WAV").upper()
-        try:
-            valid = sf.available_subtypes(fmt)
-        except Exception:
-            valid = {}
-        if valid:
-            # Avoid 64-bit DOUBLE WAV which browsers/WebView2 cannot decode in Web Audio API
-            acceptable = (
-                {k: v for k, v in valid.items() if k in ("PCM_16", "PCM_24", "PCM_32", "FLOAT")}
-                if fmt == "WAV"
-                else valid
-            )
-            if self.input_subtype not in acceptable:
-                if (self.input_bit_depth or 16) >= 24 and "PCM_24" in acceptable:
-                    self.input_subtype = "PCM_24"
-                elif "PCM_16" in acceptable:
-                    self.input_subtype = "PCM_16"
-                else:
-                    self.input_subtype = next(iter(acceptable), None)
-        return orig_write_sf(self, stem_path, stem_source)
+        def safe_write_audio_soundfile(self, stem_path: str, stem_source):  # type: ignore[no-untyped-def]
+            fmt = Path(stem_path).suffix.lstrip(".").upper() or (self.output_format or "WAV").upper()
+            try:
+                valid = sf.available_subtypes(fmt)
+            except Exception:
+                valid = {}
+            if valid:
+                # Avoid 64-bit DOUBLE WAV which browsers/WebView2 cannot decode in Web Audio API
+                acceptable = (
+                    {k: v for k, v in valid.items() if k in ("PCM_16", "PCM_24", "PCM_32", "FLOAT")}
+                    if fmt == "WAV"
+                    else valid
+                )
+                if self.input_subtype not in acceptable:
+                    if (self.input_bit_depth or 16) >= 24 and "PCM_24" in acceptable:
+                        self.input_subtype = "PCM_24"
+                    elif "PCM_16" in acceptable:
+                        self.input_subtype = "PCM_16"
+                    else:
+                        self.input_subtype = next(iter(acceptable), None)
+            return orig_write_sf(self, stem_path, stem_source)
 
-    CommonSeparator.write_audio_soundfile = safe_write_audio_soundfile
+        CommonSeparator.write_audio_soundfile = safe_write_audio_soundfile
 
     # 2. Prevent Windows MAX_PATH (260-char) crashes when long song titles + model names +
     #    atomic_output_path's temp suffix exceed 260 characters.
-    orig_get_path = CommonSeparator.get_stem_output_path
+    if hasattr(CommonSeparator, "get_stem_output_path"):
+        orig_get_path = CommonSeparator.get_stem_output_path
 
-    def safe_get_stem_output_path(self, stem_name, custom_output_names):  # type: ignore[no-untyped-def]
-        rel = orig_get_path(self, stem_name, custom_output_names)
-        out_dir_str = str(self.output_dir or "")
-        # atomic_output_path prepends "." and appends ".<8chars><ext>" (~18 chars)
-        max_name = max(32, 232 - len(out_dir_str) - 18)
-        if len(rel) > max_name:
-            ext = Path(rel).suffix or f".{(self.output_format or 'wav').lower()}"
-            stem_tag = f"_({self.sanitize_filename(stem_name)})"
-            budget = max(8, max_name - len(stem_tag) - len(ext))
-            base = self.sanitize_filename(self.audio_file_base or "track")[:budget].rstrip("_. ")
-            if not base:
-                base = "track"
-            rel = f"{base}{stem_tag}{ext}"
-        return rel
+        def safe_get_stem_output_path(self, stem_name, custom_output_names):  # type: ignore[no-untyped-def]
+            rel = orig_get_path(self, stem_name, custom_output_names)
+            out_dir_str = str(self.output_dir or "")
+            # atomic_output_path prepends "." and appends ".<8chars><ext>" (~18 chars)
+            max_name = max(32, 232 - len(out_dir_str) - 18)
+            if len(rel) > max_name:
+                ext = Path(rel).suffix or f".{(self.output_format or 'wav').lower()}"
+                stem_tag = f"_({self.sanitize_filename(stem_name)})"
+                budget = max(8, max_name - len(stem_tag) - len(ext))
+                base = self.sanitize_filename(self.audio_file_base or "track")[:budget].rstrip("_. ")
+                if not base:
+                    base = "track"
+                rel = f"{base}{stem_tag}{ext}"
+            return rel
 
-    CommonSeparator.get_stem_output_path = safe_get_stem_output_path
+        CommonSeparator.get_stem_output_path = safe_get_stem_output_path
+
     CommonSeparator._utwo_patched = True
 
 
@@ -594,38 +598,46 @@ class SeparationEngine:
 
     def _resolve_device(self, device_mode: str | None) -> tuple[str, str, str]:
         """
-        Map user-requested device_mode ('auto' | 'cuda' | 'hybrid' | 'cpu') against actual hardware.
-        Returns (resolved_mode, torch_backend, human_label).
+        Map user-requested device_mode ('auto' | 'cuda' | 'mps' | 'directml' | 'hybrid' | 'cpu')
+        against actual hardware. Returns (resolved_mode, torch_backend, human_label).
         """
         hw_backend, _, _ = self._detect_hardware()
         req = (device_mode or "auto").strip().lower()
 
         if req == "cpu":
             return "cpu", "cpu", "CPU"
+        if req == "mps":
+            if hw_backend == "mps":
+                return "mps", "mps", "Apple MPS"
+            return "cpu", "cpu", "CPU"
+        if req == "directml":
+            if hw_backend == "directml":
+                return "directml", "directml", "DirectML GPU"
+            return "cpu", "cpu", "CPU"
         if req == "cuda":
             if hw_backend == "cuda":
                 return "cuda", "cuda", "CUDA"
             if hw_backend == "mps":
-                return "hybrid", "mps", "Apple MPS"
+                return "mps", "mps", "Apple MPS"
             if hw_backend == "directml":
-                return "hybrid", "directml", "CPU + GPU"
+                return "directml", "directml", "DirectML GPU"
             return "cpu", "cpu", "CPU"
-        if req in ("hybrid", "cpu_gpu", "gpu", "mps"):
+        if req in ("hybrid", "cpu_gpu", "gpu"):
             if hw_backend == "cuda":
                 return "hybrid", "cuda", "CPU + GPU"
             if hw_backend == "mps":
-                return "hybrid", "mps", "Apple MPS"
+                return "mps", "mps", "Apple MPS"
             if hw_backend == "directml":
-                return "hybrid", "directml", "CPU + GPU"
+                return "directml", "directml", "DirectML GPU"
             return "cpu", "cpu", "CPU"
 
         # auto
         if hw_backend == "cuda":
             return "cuda", "cuda", "CUDA"
         if hw_backend == "mps":
-            return "hybrid", "mps", "Apple MPS"
+            return "mps", "mps", "Apple MPS"
         if hw_backend == "directml":
-            return "hybrid", "directml", "CPU + GPU"
+            return "directml", "directml", "DirectML GPU"
         return "cpu", "cpu", "CPU"
 
     @staticmethod
@@ -645,6 +657,9 @@ class SeparationEngine:
                 sep.onnx_execution_provider = ["CoreMLExecutionProvider", "CPUExecutionProvider"]
             else:
                 sep.onnx_execution_provider = ["CPUExecutionProvider"]
+            sep.use_autocast = False
+            sep.use_native_fp16 = False
+        elif torch_backend == "directml":
             sep.use_autocast = False
             sep.use_native_fp16 = False
         elif torch_backend == "cuda":
@@ -754,15 +769,16 @@ class SeparationEngine:
         logical = os.cpu_count() or 4
         phys = max(2, logical // 2)
         cpu_name = f"CPU ({phys}P/{logical}T)"
+        platform_name = "macos" if sys.platform == "darwin" else "windows" if sys.platform == "win32" else "linux"
         if cuda_ok:
-            available_devices = ["cuda", "hybrid", "cpu"]
-            default_device = "cuda"
-        elif backend in ("directml", "mps"):
-            available_devices = ["hybrid", "cpu"]
-            default_device = "hybrid"
+            available_devices = ["auto", "cuda", "hybrid", "cpu"]
+        elif backend == "mps":
+            available_devices = ["auto", "mps", "cpu"]
+        elif backend == "directml":
+            available_devices = ["auto", "directml", "cpu"]
         else:
-            available_devices = ["cpu"]
-            default_device = "cpu"
+            available_devices = ["auto", "cpu"]
+        default_device = "auto"
 
         presets = []
         for p in CURATED_PRESETS:
@@ -792,7 +808,9 @@ class SeparationEngine:
             )
 
         return {
+            "platform": platform_name,
             "backend": backend,
+            "auto_resolved_device": backend,
             "cuda_available": cuda_ok,
             "directml_available": backend == "directml",
             "mps_available": backend == "mps",
@@ -951,13 +969,17 @@ class SeparationEngine:
                 use_sf = stage_format.upper() in ("WAV", "FLAC")
                 use_dml = torch_backend == "directml"
 
-                def _exec(mode: str) -> list[str]:
+                def _exec(mode: str, force_cpu: bool = False) -> list[str]:
                     global _ACTIVE_STAGE
+                    eff_backend = "cpu" if force_cpu else torch_backend
+                    eff_mode = "cpu" if force_cpu else resolved_mode
+                    eff_label = "CPU" if force_cpu else device_label
+                    eff_dml = False if force_cpu else use_dml
                     need_reinit = (
                         self.separator is None
                         or self.loaded_format != stage_format
                         or self.loaded_precision_mode != mode
-                        or self.loaded_device_mode != resolved_mode
+                        or self.loaded_device_mode != eff_mode
                         or (is_ensemble != (isinstance(self.loaded_model, list)))
                     )
                     need_reload_model = need_reinit or (self.loaded_model != model_spec)
@@ -966,7 +988,7 @@ class SeparationEngine:
                         if self.separator is not None:
                             self.unload()
                         extra_kwargs: dict[str, Any] = {}
-                        if resolved_mode == "hybrid":
+                        if eff_mode in ("hybrid", "mps", "directml"):
                             extra_kwargs["mdxc_params"] = {
                                 "segment_size": 256,
                                 "override_model_segment_size": False,
@@ -984,16 +1006,16 @@ class SeparationEngine:
                             sample_rate=sample_rate,
                             use_autocast=(mode == "autocast"),
                             use_native_fp16=(mode == "native_fp16"),
-                            use_directml=use_dml,
+                            use_directml=eff_dml,
                             use_soundfile=use_sf,
                             ensemble_algorithm="avg_wave" if is_ensemble else None,
                             **extra_kwargs,
                         )
-                        self._apply_device_override(self.separator, torch_backend, resolved_mode)
+                        self._apply_device_override(self.separator, eff_backend, eff_mode)
                         self.loaded_format = stage_format
                         self.loaded_output_dir = str(stage_out_dir)
                         self.loaded_precision_mode = mode
-                        self.loaded_device_mode = resolved_mode
+                        self.loaded_device_mode = eff_mode
                         self.loaded_model = None
                     else:
                         self.separator.logger.setLevel(logging.INFO)
@@ -1014,7 +1036,7 @@ class SeparationEngine:
                                 "stage": "loading" if all_cached else "downloading",
                                 "percent": _scale_progress(12.0 if all_cached else 5.0),
                                 "message": (
-                                    f"{stage_label_prefix}Loading {label} on {device_label}..."
+                                    f"{stage_label_prefix}Loading {label} on {eff_label}..."
                                     if all_cached
                                     else f"{stage_label_prefix}Downloading model(s) {label} (first time only)..."
                                 ),
@@ -1033,9 +1055,9 @@ class SeparationEngine:
                             "stage": "separating",
                             "percent": _scale_progress(25.0),
                             "message": (
-                                f"{stage_label_prefix}Running 2-model Ensemble on {stage_input.name} ({device_label})..."
+                                f"{stage_label_prefix}Running 2-model Ensemble on {stage_input.name} ({eff_label})..."
                                 if is_ensemble
-                                else f"{stage_label_prefix}Separating {stage_input.name} on {device_label}..."
+                                else f"{stage_label_prefix}Separating {stage_input.name} on {eff_label}..."
                             ),
                         }
                     )
@@ -1059,6 +1081,12 @@ class SeparationEngine:
                         )
                         self.unload()
                         raw_files = _exec("fp32")
+                    elif torch_backend in ("mps", "directml") and not isinstance(exc, FileNotFoundError):
+                        sys.stderr.write(
+                            f"[worker] {torch_backend} failed ({exc}); retrying on CPU\n"
+                        )
+                        self.unload()
+                        raw_files = _exec("fp32", force_cpu=True)
                     else:
                         raise
 

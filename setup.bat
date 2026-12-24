@@ -29,7 +29,12 @@ if not exist "!UV!" (
         set "PATH=%USERPROFILE%\.local\bin;!PATH!"
     )
 )
+set "VIRTUAL_ENV="
+set "PYTHONHOME="
+set "PYTHONPATH="
+set "UV_PROJECT_ENVIRONMENT="
 set "PYTHONUTF8=1"
+set "PYTHONNOUSERSITE=1"
 set "UV_LINK_MODE=copy"
 set "UV_NO_PROGRESS=1"
 set "UV_NATIVE_TLS=true"
@@ -105,13 +110,13 @@ if /i "!BACKEND!"=="cuda128" (
     echo [*] Installing Python 3.11 + PyTorch CUDA 12.8 ^(RTX 20/30/40/50 Series^)...
     copy /Y "!APP_DIR!worker\pyproject-cuda.toml" "!APP_DIR!worker\pyproject.toml" >nul
     if exist "!APP_DIR!worker\uv-cuda.lock" copy /Y "!APP_DIR!worker\uv-cuda.lock" "!APP_DIR!worker\uv.lock" >nul
-    "!UV!" sync --directory "!APP_DIR!worker" --python 3.11
+    "!UV!" sync --directory "!APP_DIR!worker" --python 3.11 --managed-python
     set "RC=!ERRORLEVEL!"
 ) else (
     echo [*] Installing Python 3.10 + DirectML ^(AMD Radeon / Intel Arc / GTX 10xx / CPU^)...
     copy /Y "!APP_DIR!worker\pyproject-directml.toml" "!APP_DIR!worker\pyproject.toml" >nul
     if exist "!APP_DIR!worker\uv.lock" del /f /q "!APP_DIR!worker\uv.lock" >nul 2>&1
-    "!UV!" sync --directory "!APP_DIR!worker" --python 3.10 --prerelease=if-necessary-or-explicit
+    "!UV!" sync --directory "!APP_DIR!worker" --python 3.10 --managed-python --prerelease=if-necessary-or-explicit
     set "RC=!ERRORLEVEL!"
     if !RC! EQU 0 (
         "!APP_DIR!worker\.venv\Scripts\python.exe" -c "import torch, audio_separator, soundfile, imageio_ffmpeg" >nul 2>&1
@@ -119,8 +124,8 @@ if /i "!BACKEND!"=="cuda128" (
     )
     if !RC! NEQ 0 (
         echo [!] DirectML setup encountered an issue, falling back to optimized CPU runtime...
-        "!UV!" venv "!APP_DIR!worker\.venv" --python 3.11 --clear
-        "!UV!" pip install --python "!APP_DIR!worker\.venv\Scripts\python.exe" "audio-separator[cpu]>=0.30.0" "imageio-ffmpeg>=0.6.0" "soundfile>=0.13.0" "onnxruntime>=1.20.0"
+        "!UV!" venv "!APP_DIR!worker\.venv" --python 3.11 --managed-python --clear
+        "!UV!" pip install --python "!APP_DIR!worker\.venv\Scripts\python.exe" "audio-separator[cpu]>=0.30.0" "torch>=2.5.0" "torchaudio>=2.5.0" "imageio-ffmpeg>=0.6.0" "soundfile>=0.13.0" "onnxruntime>=1.20.0"
         set "RC=!ERRORLEVEL!"
     )
 )

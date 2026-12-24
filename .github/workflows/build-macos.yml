@@ -1,4 +1,4 @@
-name: Build macOS
+name: Build & Release (Windows + macOS)
 
 on:
   release:
@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: "GitHub Release tag to attach macOS DMGs to (blank = version in tauri.conf.json)"
+        description: "GitHub Release tag to create/attach installers to (blank = version in tauri.conf.json)"
         required: false
         default: ""
 
@@ -17,10 +17,60 @@ permissions:
   contents: write
 
 concurrency:
-  group: build-macos-${{ github.ref }}
+  group: build-release-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
+  build-windows:
+    name: Build Windows (x64 Setup)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain (x86_64-pc-windows-msvc)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+
+      - name: Rust cache (app)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: windows-app
+
+      - name: Rust cache (installer)
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: installer -> target
+          key: windows-installer
+
+      - name: Download bundled uv.exe (Windows x64)
+        shell: pwsh
+        run: |
+          $uvDir = Join-Path $env:RUNNER_TEMP "uv-win"
+          New-Item -ItemType Directory -Force $uvDir | Out-Null
+          $zip = Join-Path $uvDir "uv.zip"
+          Invoke-WebRequest -Uri "https://github.com/astral-sh/uv/releases/latest/download/uv-x86_64-pc-windows-msvc.zip" -OutFile $zip
+          Expand-Archive -Path $zip -DestinationPath $uvDir -Force
+          $uvExe = Get-ChildItem -Path $uvDir -Recurse -Filter "uv.exe" | Select-Object -First 1 -ExpandProperty FullName
+          if (-not $uvExe) { throw "uv.exe not found in downloaded archive" }
+          "UV_EXE=$uvExe" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          Write-Host "Using uv.exe at $uvExe"
+
+      - name: Build Windows app & installer
+        shell: pwsh
+        run: |
+          powershell -ExecutionPolicy Bypass -File build-setup.ps1
+          Get-ChildItem dist\UTWO-UVR-Studio-Setup-*.exe | Format-Table Name, Length
+
+      - name: Upload Windows Setup artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-setup-x64
+          path: dist/UTWO-UVR-Studio-Setup-*.exe
+          if-no-files-found: error
+
   build-macos:
     name: Build macOS (${{ matrix.arch_label }})
     runs-on: macos-15
@@ -165,25 +215,26 @@ jobs:
           if-no-files-found: error
 
   attach-to-release:
-    name: Attach macOS DMGs to GitHub Release
-    needs: build-macos
+    name: Publish Windows & macOS Release Assets
+    needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Download built DMGs
+      - name: Download built installers (Windows + macOS)
         uses: actions/download-artifact@v4
         with:
-          pattern: macos-dmg-*
+          pattern: "*-*"
           path: release-assets
           merge-multiple: true
 
-      - name: Upload macOS DMGs to target GitHub Release
+      - name: Create or update GitHub Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ls -lh release-assets/
+          VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
 
           if [ "${{ github.event_name }}" = "release" ]; then
             TAG="${{ github.event.release.tag_name }}"
@@ -192,15 +243,20 @@ jobs:
           elif [[ "${{ github.ref }}" == refs/tags/v* ]]; then
             TAG="${{ github.ref_name }}"
           else
-            VERSION=$(jq -r '.version' src-tauri/tauri.conf.json)
             TAG="v${VERSION}"
           fi
 
-          echo "Target release tag: ${TAG}"
+          echo "Target release tag: ${TAG} (version ${VERSION})"
           if gh release view "${TAG}" >/dev/null 2>&1; then
-            echo "Release ${TAG} exists — uploading macOS DMG assets..."
-            gh release upload "${TAG}" release-assets/*.dmg --clobber
+            echo "Release ${TAG} exists — uploading Windows & macOS installers..."
+            gh release upload "${TAG}" release-assets/* --clobber
             echo "Done! Updated release: https://github.com/${{ github.repository }}/releases/tag/${TAG}"
+          elif [[ "${{ github.ref }}" == refs/tags/v* ]] || [ "${{ github.event_name }}" = "workflow_dispatch" ]; then
+            echo "Creating GitHub Release ${TAG} with Windows & macOS installers..."
+            gh release create "${TAG}" release-assets/* \
+              --title "UTWO UVR Studio ${VERSION}" \
+              --generate-notes
+            echo "Done! Created release: https://github.com/${{ github.repository }}/releases/tag/${TAG}"
           else
-            echo "Release ${TAG} does not exist yet — skipping release upload (artifacts are still attached to this workflow run)."
+            echo "Release ${TAG} does not exist yet on branch push — skipping release creation (artifacts are attached to this workflow run)."
           fi

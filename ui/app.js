@@ -91,13 +91,16 @@ const state = {
   outputFormat: ["WAV", "FLAC", "MP3"].includes(localStorage.getItem("uvr.format"))
     ? localStorage.getItem("uvr.format")
     : "WAV",
-  deviceMode: ["cuda", "hybrid", "cpu"].includes(localStorage.getItem("uvr.device"))
+  deviceMode: ["auto", "cuda", "mps", "directml", "hybrid", "cpu"].includes(localStorage.getItem("uvr.device"))
     ? localStorage.getItem("uvr.device")
-    : null,
-  availableDevices: ["cuda", "hybrid", "cpu"],
+    : "auto",
+  availableDevices: ["auto", "cpu"],
+  openDeviceDropdown: null, // 'sidebar' | 'menu' | null
+  setupStatus: { active: false, stage: "", message: "" },
   inputFile: null, // AudioInfo
   isSeparating: false,
   isCancelling: false,
+  isInitializing: false,
   hasSeparated: false,
   lastStemCount: 0,
   jobOutputDir: null,
@@ -164,8 +167,7 @@ const el = {
   btnOpenOutput: document.getElementById("btn-open-output"),
   btnMore: document.getElementById("btn-more"),
   moreMenu: document.getElementById("more-menu"),
-  menuDeviceSelector: document.getElementById("menu-device-selector"),
-  menuDeviceHint: document.getElementById("menu-device-hint"),
+  menuDeviceDropdown: document.getElementById("menu-device-dropdown"),
   btnMenuPickModel: document.getElementById("btn-menu-pick-model"),
   langSelector: document.getElementById("lang-selector"),
 
@@ -183,8 +185,7 @@ const el = {
   step2BusyMsg: document.getElementById("step2-busy-msg"),
   step2Controls: document.getElementById("step2-controls"),
   qualitySelector: document.getElementById("quality-selector"),
-  deviceSelector: document.getElementById("device-selector"),
-  deviceHint: document.getElementById("device-hint"),
+  deviceDropdown: document.getElementById("device-dropdown"),
   customModelBox: document.getElementById("custom-model-box"),
   customModelName: document.getElementById("custom-model-name"),
   btnCustomChange: document.getElementById("btn-custom-change"),
@@ -377,52 +378,240 @@ function resolveActivePreset() {
 // =====================================================================
 // System Status & UI Synchronization
 // =====================================================================
+function isMacPlatform() {
+  const plat = state.system?.worker?.platform;
+  if (plat) return plat === "macos";
+  return /mac/i.test(navigator.platform || navigator.userAgent || "");
+}
+
 function getEffectiveDeviceMode() {
-  const avail = state.availableDevices?.length ? state.availableDevices : ["cpu"];
+  const avail = state.availableDevices?.length ? state.availableDevices : ["auto", "cpu"];
   if (state.deviceMode && avail.includes(state.deviceMode)) return state.deviceMode;
-  return state.system?.worker?.default_device || avail[0] || "cpu";
+  return state.system?.worker?.default_device || (avail.includes("auto") ? "auto" : avail[0]) || "cpu";
+}
+
+function getResolvedBackendMode(mode) {
+  const m = mode || getEffectiveDeviceMode();
+  if (m === "auto") {
+    const w = state.system?.worker;
+    return w?.auto_resolved_device || w?.backend || "cpu";
+  }
+  return m;
+}
+
+function getDeviceShortLabel(mode) {
+  const resolved = getResolvedBackendMode(mode);
+  const key = `device.${resolved}.short`;
+  const val = t(key);
+  return val === key ? t(`device.${resolved}`) : val;
 }
 
 function getDeviceLabel(mode) {
-  const m = mode || getEffectiveDeviceMode();
-  return t(`device.${m}`);
+  return getDeviceShortLabel(mode);
+}
+
+function getDeviceCatalog() {
+  const w = state.system?.worker || {};
+  const mac = isMacPlatform();
+  const avail = new Set(state.availableDevices?.length ? state.availableDevices : ["auto", "cpu"]);
+  const gpuName = w.gpu_name || "";
+  const cpuName = w.cpu_name || "";
+
+  const opts = [
+    {
+      id: "auto",
+      title: t("device.auto"),
+      sub: t("device.auto.desc"),
+      badge: t("device.badge.recommended"),
+      badgeClass: "badge-rec",
+      supported: true,
+    },
+  ];
+
+  if (mac) {
+    const mpsSub =
+      avail.has("mps") && gpuName
+        ? gpuName
+        : avail.has("mps")
+        ? t("device.mps.desc")
+        : t("device.unavail.mps");
+    opts.push({
+      id: "mps",
+      title: t("device.mps"),
+      sub: mpsSub,
+      badge: t("device.badge.gpu"),
+      badgeClass: "badge-gpu",
+      supported: avail.has("mps"),
+      unavailHint: t("device.unavail.mps"),
+    });
+  } else {
+    if (avail.has("cuda") || !avail.has("directml")) {
+      const cudaSub =
+        avail.has("cuda") && gpuName
+          ? gpuName
+          : avail.has("cuda")
+          ? t("device.cuda.desc")
+          : t("device.unavail.cuda");
+      opts.push({
+        id: "cuda",
+        title: t("device.cuda"),
+        sub: cudaSub,
+        badge: t("device.badge.gpu"),
+        badgeClass: "badge-gpu",
+        supported: avail.has("cuda"),
+        unavailHint: t("device.unavail.cuda"),
+      });
+    }
+    if (avail.has("directml")) {
+      opts.push({
+        id: "directml",
+        title: t("device.directml"),
+        sub: gpuName || t("device.directml.desc"),
+        badge: t("device.badge.gpu"),
+        badgeClass: "badge-gpu",
+        supported: true,
+      });
+    }
+    if (avail.has("hybrid")) {
+      opts.push({
+        id: "hybrid",
+        title: t("device.hybrid"),
+        sub: t("device.hybrid.desc"),
+        badge: t("device.badge.hybrid"),
+        badgeClass: "badge-hybrid",
+        supported: true,
+      });
+    }
+  }
+
+  opts.push({
+    id: "cpu",
+    title: t("device.cpu"),
+    sub: cpuName && state.system ? `${cpuName} · ${t("device.cpu.desc")}` : t("device.cpu.desc"),
+    badge: t("device.badge.cpu"),
+    badgeClass: "badge-cpu",
+    supported: true,
+  });
+
+  return opts;
+}
+
+function closeDeviceDropdowns() {
+  if (!state.openDeviceDropdown) return;
+  state.openDeviceDropdown = null;
+  renderDeviceUI();
+}
+
+function toggleDeviceDropdown(which) {
+  if (state.isSeparating) return;
+  state.openDeviceDropdown = state.openDeviceDropdown === which ? null : which;
+  renderDeviceUI();
 }
 
 function renderDeviceUI() {
   const mode = getEffectiveDeviceMode();
-  const avail = new Set(state.availableDevices?.length ? state.availableDevices : ["cpu"]);
+  const resolved = getResolvedBackendMode(mode);
   const busy = state.isSeparating;
-  const containers = [el.deviceSelector, el.menuDeviceSelector].filter(Boolean);
+  const catalog = getDeviceCatalog();
+  const activeOpt = catalog.find((o) => o.id === mode) || catalog[0];
 
-  for (const box of containers) {
-    box.querySelectorAll("button[data-device]").forEach((btn) => {
-      const dev = btn.dataset.device;
-      const supported = avail.has(dev);
-      const active = dev === mode;
-      btn.disabled = busy || !supported;
-      btn.setAttribute("aria-pressed", String(active));
-      btn.classList.toggle("active", active);
-      btn.title = supported ? t(`device.hint.${dev}`) : t(`device.unavail.${dev}`);
-    });
+  const triggerTitle = activeOpt ? activeOpt.title : t("device.auto");
+  let triggerSub = "";
+  if (!state.system) {
+    triggerSub = state.setupStatus.active
+      ? t(`status.setup.${state.setupStatus.stage || "installing"}`)
+      : t("status.gpu.loading");
+  } else if (mode === "auto") {
+    triggerSub = t("device.auto.using", { backend: getDeviceShortLabel(resolved) });
+  } else {
+    triggerSub = activeOpt?.sub || t(`device.hint.${mode}`);
   }
 
-  const hintText = t(`device.hint.${mode}`);
-  if (el.deviceHint) el.deviceHint.textContent = hintText;
-  if (el.menuDeviceHint) el.menuDeviceHint.textContent = hintText;
-  if (el.procBody) el.procBody.textContent = t("progress.card.body", { device: getDeviceLabel(mode) });
+  const checkSvg =
+    '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6 9 17l-5-5"/></svg>';
+
+  const dropdowns = [
+    { key: "sidebar", root: el.deviceDropdown },
+    { key: "menu", root: el.menuDeviceDropdown },
+  ];
+
+  for (const { key, root } of dropdowns) {
+    if (!root) continue;
+    const isOpen = !busy && state.openDeviceDropdown === key;
+    root.classList.toggle("is-open", isOpen);
+
+    const trigger = root.querySelector(".device-trigger");
+    const titleEl = root.querySelector(".device-trigger-title");
+    const subEl = root.querySelector(".device-trigger-sub");
+    const menuEl = root.querySelector(".device-menu");
+
+    if (trigger) {
+      trigger.disabled = busy;
+      trigger.setAttribute("aria-expanded", String(isOpen));
+      trigger.title = t(`device.hint.${mode}`);
+    }
+    if (titleEl) titleEl.textContent = triggerTitle;
+    if (subEl) subEl.textContent = triggerSub;
+
+    if (menuEl) {
+      menuEl.classList.toggle("hidden", !isOpen);
+      menuEl.innerHTML = "";
+      for (const opt of catalog) {
+        const selected = opt.id === mode;
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = `device-opt${selected ? " active" : ""}`;
+        btn.setAttribute("role", "option");
+        btn.setAttribute("aria-selected", String(selected));
+        btn.disabled = busy || !opt.supported;
+        btn.title = opt.supported ? t(`device.hint.${opt.id}`) : opt.unavailHint || "";
+
+        const checkSpan = document.createElement("span");
+        checkSpan.className = "device-opt-check";
+        checkSpan.setAttribute("aria-hidden", "true");
+        checkSpan.innerHTML = checkSvg;
+
+        const copySpan = document.createElement("span");
+        copySpan.className = "device-opt-copy";
+        const tSpan = document.createElement("span");
+        tSpan.className = "device-opt-title";
+        tSpan.textContent = opt.title;
+        const sSpan = document.createElement("span");
+        sSpan.className = "device-opt-sub";
+        sSpan.textContent = opt.sub;
+        copySpan.append(tSpan, sSpan);
+
+        const badgeSpan = document.createElement("span");
+        badgeSpan.className = `device-badge ${opt.badgeClass}`;
+        badgeSpan.textContent = opt.badge;
+
+        btn.append(checkSpan, copySpan, badgeSpan);
+        btn.addEventListener("click", (e) => {
+          e.stopPropagation();
+          setDeviceMode(opt.id);
+        });
+        menuEl.appendChild(btn);
+      }
+    }
+  }
+
+  if (el.procBody) {
+    el.procBody.textContent = t("progress.card.body", { device: getDeviceLabel(mode) });
+  }
 }
 
 function setDeviceMode(nextMode) {
   if (state.isSeparating) return;
   if (!state.availableDevices.includes(nextMode)) return;
-  const prev = getEffectiveDeviceMode();
+  const prevResolved = getResolvedBackendMode(getEffectiveDeviceMode());
   state.deviceMode = nextMode;
+  state.openDeviceDropdown = null;
   localStorage.setItem("uvr.device", nextMode);
   renderDeviceUI();
   updateGpuStatusUI();
 
   // If user switches to pure CPU mode, release any warmed-up GPU VRAM immediately
-  if (nextMode === "cpu" && prev !== "cpu" && state.system) {
+  if (nextMode === "cpu" && prevResolved !== "cpu" && state.system) {
     invoke("unload_vram").catch(() => {});
   }
 }
@@ -430,6 +619,8 @@ function setDeviceMode(nextMode) {
 function updateGpuStatusUI() {
   el.pillGpu.classList.remove("pill-loading", "pill-err", "pill-ok", "pill-busy");
   const mode = getEffectiveDeviceMode();
+  const resolved = getResolvedBackendMode(mode);
+
   if (state.isSeparating) {
     el.pillGpu.classList.add("pill-busy");
     el.gpuLabel.textContent = t("status.gpu.busy", { device: getDeviceLabel(mode) });
@@ -437,7 +628,15 @@ function updateGpuStatusUI() {
   }
   if (!state.system) {
     el.pillGpu.classList.add("pill-loading");
-    el.gpuLabel.textContent = t("status.gpu.loading");
+    if (state.setupStatus.active) {
+      const stageKey = `status.setup.${state.setupStatus.stage || "installing"}`;
+      const label = t(stageKey);
+      el.gpuLabel.textContent = label === stageKey ? t("status.setup.installing") : label;
+      el.pillGpu.title = state.setupStatus.message || el.gpuLabel.textContent;
+    } else {
+      el.gpuLabel.textContent = t("status.gpu.loading");
+      el.pillGpu.title = "";
+    }
     return;
   }
 
@@ -447,33 +646,42 @@ function updateGpuStatusUI() {
   const cpuLabel = w.cpu_name || "CPU";
 
   el.pillGpu.classList.add("pill-ok");
-  if (mode === "cuda") {
+  if (resolved === "cuda") {
     el.gpuLabel.textContent = t("status.gpu.ready");
-    el.pillGpu.title = `${w.gpu_name}${gb} (CUDA) · ${t("device.hint.cuda")}`;
-  } else if (mode === "hybrid") {
+    el.pillGpu.title = `${w.gpu_name}${gb} (CUDA) · ${t(`device.hint.${mode}`)}`;
+  } else if (resolved === "mps") {
+    el.gpuLabel.textContent = t("status.mps.ready");
+    el.pillGpu.title = `${w.gpu_name} · ${t(`device.hint.${mode}`)}`;
+  } else if (resolved === "directml") {
+    el.gpuLabel.textContent = t("status.directml.ready");
+    el.pillGpu.title = `${w.gpu_name} · ${t(`device.hint.${mode}`)}`;
+  } else if (resolved === "hybrid") {
     el.gpuLabel.textContent = t("status.hybrid.ready");
-    el.pillGpu.title = `${w.gpu_name}${gb} + ${cpuLabel} · ${t("device.hint.hybrid")}`;
+    el.pillGpu.title = `${w.gpu_name}${gb} + ${cpuLabel} · ${t(`device.hint.${mode}`)}`;
   } else {
     el.gpuLabel.textContent = t("status.cpu.ready");
-    el.pillGpu.title = `${cpuLabel} · ${t("device.hint.cpu")}`;
+    el.pillGpu.title = `${cpuLabel} · ${t(`device.hint.${mode}`)}`;
   }
 
-  const cudaText = w.cuda_available
-    ? `12.8 ${t("status.ok")}`
+  const backendText = w.cuda_available
+    ? `CUDA ${t("status.ok")}`
     : w.mps_available || w.backend === "mps"
     ? `Apple MPS ${t("status.ok")}`
     : w.directml_available
     ? `DirectML ${t("status.ok")}`
-    : t("status.off");
+    : `CPU ${t("status.ok")}`;
   const onnxText = onnx && onnx.linked ? t("status.ok") : t("status.off");
 
   el.pillOnnx.classList.toggle("pill-ok", !!(onnx && onnx.linked));
-  el.onnxLabel.textContent = t("status.detail", { cuda: cudaText, onnx: onnxText });
+  el.onnxLabel.textContent = t("status.detail", { backend: backendText, onnx: onnxText });
 }
 
 async function initSystem() {
+  if (state.isInitializing) return;
+  state.isInitializing = true;
   try {
     const status = await invoke("get_system_status");
+    state.setupStatus = { active: false, stage: "", message: "" };
     state.system = status;
     state.defaultOutputDir = status.default_output_dir;
     const w = status.worker;
@@ -489,13 +697,16 @@ async function initSystem() {
     state.availableDevices = Array.isArray(w.available_devices) && w.available_devices.length
       ? w.available_devices
       : w.cuda_available
-      ? ["cuda", "hybrid", "cpu"]
-      : hasGpu
-      ? ["hybrid", "cpu"]
-      : ["cpu"];
+      ? ["auto", "cuda", "hybrid", "cpu"]
+      : w.mps_available || w.backend === "mps"
+      ? ["auto", "mps", "cpu"]
+      : w.directml_available
+      ? ["auto", "directml", "cpu"]
+      : ["auto", "cpu"];
 
+    // Migrate old saved "hybrid" on macOS/DirectML cleanly to "auto"
     if (!state.deviceMode || !state.availableDevices.includes(state.deviceMode)) {
-      state.deviceMode = w.default_device || state.availableDevices[0] || "cpu";
+      state.deviceMode = w.default_device || "auto";
     }
 
     // On CPU-only PCs with no saved custom choice, default quality to fast (Kim Vocal 2 ONNX)
@@ -512,9 +723,10 @@ async function initSystem() {
     // Silent background VRAM pre-warm on CUDA (skipped if user selected CPU-only mode)
     const activePreset = resolveActivePreset();
     const activeDevice = getEffectiveDeviceMode();
+    const resolvedDevice = getResolvedBackendMode(activeDevice);
     if (
       (w.backend === "cuda" || w.cuda_available) &&
-      activeDevice !== "cpu" &&
+      resolvedDevice !== "cpu" &&
       !state._warmedOnce &&
       activePreset &&
       activePreset.downloaded
@@ -526,11 +738,15 @@ async function initSystem() {
       }).catch(() => {});
     }
   } catch (err) {
+    state.setupStatus = { active: false, stage: "", message: "" };
     el.pillGpu.classList.remove("pill-loading", "pill-ok", "pill-busy");
     el.pillGpu.classList.add("pill-err");
     el.gpuLabel.textContent = t("status.gpu.error");
     el.pillGpu.title = String(err);
+    renderDeviceUI();
     toast(t("toast.error", { msg: err }), "err");
+  } finally {
+    state.isInitializing = false;
   }
 }
 
@@ -814,6 +1030,10 @@ function toggleMoreMenu() {
 function closeMoreMenu() {
   if (!state.menuOpen) return;
   state.menuOpen = false;
+  if (state.openDeviceDropdown === "menu") {
+    state.openDeviceDropdown = null;
+    renderDeviceUI();
+  }
   el.moreMenu.classList.add("hidden");
   el.btnMore.setAttribute("aria-expanded", "false");
 }
@@ -1703,6 +1923,7 @@ el.langSelector.querySelectorAll("button[data-lang]").forEach((btn) => {
 el.pillGpu.addEventListener("click", (e) => {
   e.stopPropagation();
   if (!state.system && !state.isSeparating) {
+    if (state.isInitializing) return;
     el.pillGpu.classList.remove("pill-err");
     el.pillGpu.classList.add("pill-loading");
     el.gpuLabel.textContent = t("status.gpu.loading");
@@ -1721,6 +1942,13 @@ el.btnMore.addEventListener("click", (e) => {
 
 document.addEventListener("click", (e) => {
   if (
+    state.openDeviceDropdown &&
+    !el.deviceDropdown?.contains(e.target) &&
+    !el.menuDeviceDropdown?.contains(e.target)
+  ) {
+    closeDeviceDropdowns();
+  }
+  if (
     state.menuOpen &&
     !el.moreMenu.contains(e.target) &&
     !el.btnMore.contains(e.target) &&
@@ -1730,10 +1958,14 @@ document.addEventListener("click", (e) => {
   }
 });
 
-[el.deviceSelector, el.menuDeviceSelector].filter(Boolean).forEach((box) => {
-  box.querySelectorAll("button[data-device]").forEach((btn) => {
-    btn.addEventListener("click", () => setDeviceMode(btn.dataset.device));
-  });
+el.deviceDropdown?.querySelector(".device-trigger")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleDeviceDropdown("sidebar");
+});
+
+el.menuDeviceDropdown?.querySelector(".device-trigger")?.addEventListener("click", (e) => {
+  e.stopPropagation();
+  toggleDeviceDropdown("menu");
 });
 
 el.btnMenuPickModel.addEventListener("click", openModelDialog);
@@ -2254,6 +2486,7 @@ el.btnUpdateGithub?.addEventListener("click", () => {
 // Keyboard shortcuts (Space, O, R, 1-6, Escape)
 window.addEventListener("keydown", (e) => {
   if (e.key === "Escape") {
+    if (state.openDeviceDropdown) closeDeviceDropdowns();
     if (state.update.dialogOpen) closeUpdateDialog();
     if (state.dialogOpen) closeModelDialog();
     if (state.menuOpen) closeMoreMenu();
@@ -2304,6 +2537,18 @@ async function setupListeners() {
     if (Array.isArray(paths) && paths.length > 0) {
       selectAudioPath(paths[0]);
     }
+  });
+
+  await listen("setup-status", (event) => {
+    const p = event.payload;
+    if (!p) return;
+    state.setupStatus = {
+      active: Boolean(p.active),
+      stage: p.stage || "",
+      message: p.message || "",
+    };
+    updateGpuStatusUI();
+    renderDeviceUI();
   });
 
   await listen("separation-progress", (event) => {
