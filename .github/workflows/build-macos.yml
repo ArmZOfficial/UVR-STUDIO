@@ -80,12 +80,15 @@ jobs:
         include:
           - target: aarch64-apple-darwin
             arch_label: arm64
-            runner: macos-26
+            uname_arch: arm64
+            # Cross-compile arm64 on macos-15-intel so GitHub arm64 runner capacity outages never block releases.
+            runner: macos-15-intel
             # Oldest macOS the AI engine wheels support (torch/onnxruntime on arm64, onnx on Intel).
             min_macos: "14.0"
             uv_triple: aarch64-apple-darwin
           - target: x86_64-apple-darwin
             arch_label: x64
+            uname_arch: x86_64
             runner: macos-15-intel
             min_macos: "13.0"
             uv_triple: x86_64-apple-darwin
@@ -103,6 +106,7 @@ jobs:
         uses: Swatinem/rust-cache@v2
         with:
           workspaces: src-tauri -> target
+          key: macos-${{ matrix.arch_label }}
 
       - name: Install Tauri CLI v2
         run: npm install -g @tauri-apps/cli@2
@@ -145,11 +149,24 @@ jobs:
       - name: Download bundled uv binary (${{ matrix.uv_triple }})
         run: |
           mkdir -p macos-tools
-          curl -LsSf "https://github.com/astral-sh/uv/releases/latest/download/uv-${{ matrix.uv_triple }}.tar.gz" -o /tmp/uv.tar.gz
-          tar -xzf /tmp/uv.tar.gz -C /tmp
+          curl -LsSf "https://github.com/astral-sh/uv/releases/latest/download/uv-${{ matrix.uv_triple }}.tar.gz" -o /tmp/uv-target.tar.gz
+          tar -xzf /tmp/uv-target.tar.gz -C /tmp
           cp "/tmp/uv-${{ matrix.uv_triple }}/uv" macos-tools/uv
           chmod +x macos-tools/uv
           file macos-tools/uv
+          file macos-tools/uv | grep -q "${{ matrix.uname_arch }}"
+
+          HOST_ARCH="$(uname -m)"
+          if [ "$HOST_ARCH" = "${{ matrix.uname_arch }}" ]; then
+            cp macos-tools/uv /tmp/uv-host
+          else
+            HOST_TRIPLE="${HOST_ARCH}-apple-darwin"
+            [ "$HOST_ARCH" = "arm64" ] && HOST_TRIPLE="aarch64-apple-darwin"
+            curl -LsSf "https://github.com/astral-sh/uv/releases/latest/download/uv-${HOST_TRIPLE}.tar.gz" -o /tmp/uv-host.tar.gz
+            tar -xzf /tmp/uv-host.tar.gz -C /tmp
+            cp "/tmp/uv-${HOST_TRIPLE}/uv" /tmp/uv-host
+          fi
+          chmod +x /tmp/uv-host
 
       - name: Build diffq wheel (PyPI has no macOS wheel)
         env:
@@ -158,7 +175,7 @@ jobs:
           _PYTHON_HOST_PLATFORM: macosx-11.0-universal2
           MACOSX_DEPLOYMENT_TARGET: "11.0"
         run: |
-          ./macos-tools/uv run --no-project --python 3.11 --managed-python --with pip \
+          /tmp/uv-host run --no-project --python 3.11 --managed-python --with pip \
             python -m pip wheel --no-deps diffq==0.2.4 -w worker/wheels
           ls worker/wheels/diffq-*universal2.whl
 
@@ -171,10 +188,18 @@ jobs:
             --config '{"bundle":{"macOS":{"minimumSystemVersion":"${{ matrix.min_macos }}"}}}'
           PLIST="src-tauri/target/${{ matrix.target }}/release/bundle/macos/UTWO UVR Studio.app/Contents/Info.plist"
           test "$(plutil -extract LSMinimumSystemVersion raw "$PLIST")" = "${{ matrix.min_macos }}"
+          EXEC_NAME="$(plutil -extract CFBundleExecutable raw "$PLIST")"
+          APP_BIN="src-tauri/target/${{ matrix.target }}/release/bundle/macos/UTWO UVR Studio.app/Contents/MacOS/${EXEC_NAME}"
+          file "$APP_BIN"
+          file "$APP_BIN" | grep -q "${{ matrix.uname_arch }}"
 
       - name: Install the AI engine from the built app (same path as a user's first launch)
         shell: bash
         run: |
+          if [ "$(uname -m)" != "${{ matrix.uname_arch }}" ]; then
+            echo "Skipping native AI engine smoke test during cross-compile (host=$(uname -m), target=${{ matrix.uname_arch }})."
+            exit 0
+          fi
           SMOKE="${RUNNER_TEMP}/smoke"
           cp -R "src-tauri/target/${{ matrix.target }}/release/bundle/macos/UTWO UVR Studio.app/Contents/Resources" "$SMOKE"
           report() { echo "::error title=AI engine setup::$(tail -n 40 "$RUNNER_TEMP/smoke.log" | tail -c 3500 | sed 's/%/%25/g' | awk '{printf "%s%%0A", $0}')"; }
