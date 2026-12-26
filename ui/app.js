@@ -91,6 +91,7 @@ const state = {
   outputFormat: ["WAV", "FLAC", "MP3"].includes(localStorage.getItem("uvr.format"))
     ? localStorage.getItem("uvr.format")
     : "WAV",
+  autoOpenFolder: localStorage.getItem("uvr.autoOpenFolder") !== "false",
   deviceMode: ["auto", "cuda", "mps", "directml", "hybrid", "cpu"].includes(localStorage.getItem("uvr.device"))
     ? localStorage.getItem("uvr.device")
     : "auto",
@@ -224,6 +225,7 @@ const el = {
   timeTotal: document.getElementById("time-total"),
   speedSlider: document.getElementById("speed-slider"),
   speedVal: document.getElementById("speed-val"),
+  toggleAutoOpen: document.getElementById("toggle-auto-open"),
   masterSlider: document.getElementById("master-slider"),
   masterVal: document.getElementById("master-val"),
   btnExportMix: document.getElementById("btn-export-mix"),
@@ -1148,6 +1150,13 @@ async function runSeparation() {
     setProgressUI(100, t("action.done", { n: res.stems.length }));
     toast(t("toast.separated"), "ok");
 
+    const dirToOpen = state.jobOutputDir || state.defaultOutputDir;
+    if (state.autoOpenFolder && dirToOpen) {
+      invoke("open_in_explorer", { path: dirToOpen }).catch((err) => {
+        console.warn("[auto-open] failed:", err);
+      });
+    }
+
     // Refresh cached model status after analysis finishes so worker commands never contend
     analysisPromise.finally(() => initSystem());
   } catch (err) {
@@ -2057,6 +2066,17 @@ el.speedSlider.addEventListener("dblclick", () => {
   if (wasPlaying) startPlayback();
 });
 
+function syncAutoOpenToggle() {
+  if (el.toggleAutoOpen) {
+    el.toggleAutoOpen.checked = state.autoOpenFolder;
+  }
+}
+
+el.toggleAutoOpen?.addEventListener("change", () => {
+  state.autoOpenFolder = Boolean(el.toggleAutoOpen.checked);
+  localStorage.setItem("uvr.autoOpenFolder", String(state.autoOpenFolder));
+});
+
 el.masterSlider.addEventListener("input", () => {
   state.masterGain = parseFloat(el.masterSlider.value);
   el.masterVal.textContent = fmtPct(state.masterGain);
@@ -2577,6 +2597,7 @@ async function setupListeners() {
 (async () => {
   await loadStrings();
   renderFormatUI();
+  syncAutoOpenToggle();
   updateSidebarState();
   await setupListeners();
   initAppVersionAndUpdater();
